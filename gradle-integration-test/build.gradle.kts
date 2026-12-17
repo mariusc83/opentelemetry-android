@@ -59,36 +59,42 @@ tasks.test {
     enabled = false
 }
 
-tasks.register<Test>("minSupportedVersionsTest") {
-    description = "Builds consumer apps against the mavenLocal snapshots at the minimum supported versions."
-    group = "verification"
-    useJUnitPlatform()
-    testClassesDirs =
-        sourceSets.test
-            .get()
-            .output.classesDirs
-    classpath = sourceSets.test.get().runtimeClasspath
+listOf(
+    "minSupportedVersionsTest" to "MinSupportedVersionsTest",
+    "appLaunchVitalsDiscoveryTest" to "AppLaunchVitalsDiscoveryTest",
+).forEach { (taskName, testClass) ->
+    tasks.register<Test>(taskName) {
+        filter { includeTestsMatching("io.opentelemetry.android.integration.gradle.$testClass") }
+        description = "Runs $testClass against published mavenLocal snapshots."
+        group = "verification"
+        useJUnitPlatform()
+        testClassesDirs =
+            sourceSets.test
+                .get()
+                .output.classesDirs
+        classpath = sourceSets.test.get().runtimeClasspath
 
-    // TestKit starts the fixture builds on the JVM that runs the tests, so this is the consumer's JDK.
-    javaLauncher.set(
-        javaToolchains.launcherFor {
-            languageVersion.set(JavaLanguageVersion.of(minSupportedJdk))
-        },
-    )
+        // TestKit starts the fixture builds on the JVM that runs the tests, so this is the consumer's JDK.
+        javaLauncher.set(
+            javaToolchains.launcherFor {
+                languageVersion.set(JavaLanguageVersion.of(minSupportedJdk))
+            },
+        )
 
-    systemProperty("fixtureSrcDir", fixtures.asFile.absolutePath)
-    systemProperty("catalogPath", catalog.asFile.absolutePath)
-    systemProperty("bomVersion", bomVersion)
-    systemProperty("minSupportedGradle", libs.versions.minSupportedGradle.get())
-    systemProperty("minSupportedJdk", minSupportedJdk)
-    systemProperty("minSdk", minSdk)
-    systemProperty("minCompileSdk", minCompileSdk)
-    systemProperty("androidSdkDir", androidSdkDir.get())
+        systemProperty("fixtureSrcDir", fixtures.asFile.absolutePath)
+        systemProperty("catalogPath", catalog.asFile.absolutePath)
+        systemProperty("bomVersion", bomVersion)
+        systemProperty("minSupportedGradle", libs.versions.minSupportedGradle.get())
+        systemProperty("minSupportedJdk", minSupportedJdk)
+        systemProperty("minSdk", minSdk)
+        systemProperty("minCompileSdk", minCompileSdk)
+        systemProperty("androidSdkDir", androidSdkDir.get())
 
-    doNotTrackState("Consumes artifacts from mavenLocal, which Gradle does not track")
+        doNotTrackState("Consumes artifacts from mavenLocal, which Gradle does not track")
 
-    testLogging {
-        showStandardStreams = true
-        showStackTraces = false
+        testLogging {
+            showStandardStreams = true
+            showStackTraces = false
+        }
     }
 }
