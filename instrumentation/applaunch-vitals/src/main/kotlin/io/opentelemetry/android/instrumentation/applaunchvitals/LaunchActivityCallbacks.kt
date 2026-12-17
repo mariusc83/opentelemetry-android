@@ -26,6 +26,9 @@ internal class LaunchActivityCallbacks(
     private val sink: LaunchActivitySink,
     private val nanoTime: () -> Long = System::nanoTime,
 ) : Application.ActivityLifecycleCallbacks {
+    // API 29 added pre-create, which captures time before Activity.onCreate runs.
+    // Older versions first notify us when the Activity calls super.onCreate.
+    // Use only one of these callbacks per API level so each Activity reports creation once.
     override fun onActivityPreCreated(
         activity: Activity,
         savedInstanceState: Bundle?,
