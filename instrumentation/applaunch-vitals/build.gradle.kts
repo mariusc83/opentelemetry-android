@@ -7,6 +7,9 @@ description = "OpenTelemetry Android app-launch vitals instrumentation"
 
 android {
     namespace = "io.opentelemetry.android.instrumentation.applaunchvitals"
+    defaultConfig {
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
 }
 
 dependencies {
@@ -15,4 +18,6 @@ dependencies {
     testImplementation(project(":core"))
     testImplementation(libs.junit.jupiter.params)
     testImplementation(libs.robolectric)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.junit)
 }

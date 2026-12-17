@@ -43,6 +43,12 @@ API 24+ when plausible, otherwise provider-entry time. The value is unavailable
 before publication or when the provider is removed, disabled, or absent from the
 Activity process. No ordering relative to other providers is assumed.
 
-An internal Activity adapter forwards creation and destruction facts but is not yet
-registered by the instrumentation. Draw observation, classification and telemetry
-remain deferred. Provider overhead and packaged consumer startup are not measured.
+An internal Activity adapter forwards creation, resume readiness and destruction facts
+but is not yet registered by the instrumentation. A caller-owned first-draw subscription
+waits for decor and attachment, rechecks at resume (with one bounded asynchronous
+front-of-queue probe if decor is absent), and reports once after draw dispatch returns.
+Delivery samples `System.nanoTime()` for durations and the host epoch clock for event
+time. This is a main-thread draw proxy, not a presentation timestamp; ordering across
+windows is unspecified. The owner cancels on Activity destruction or shutdown, which
+suppresses pending delivery and queues listener removal independently of layout.
+All subscription operations run on main. Classification and telemetry remain deferred. Provider overhead and packaged consumer startup are not measured.
