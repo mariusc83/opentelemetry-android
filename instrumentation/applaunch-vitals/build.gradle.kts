@@ -13,5 +13,6 @@ dependencies {
     implementation(project(":instrumentation:android-instrumentation"))
     implementation(project(":agent-api"))
     testImplementation(project(":core"))
+    testImplementation(libs.junit.jupiter.params)
     testImplementation(libs.robolectric)
 }
