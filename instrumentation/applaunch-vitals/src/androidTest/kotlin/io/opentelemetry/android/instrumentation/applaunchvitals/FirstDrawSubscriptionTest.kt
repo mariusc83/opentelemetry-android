@@ -42,15 +42,7 @@ class FirstDrawSubscriptionTest {
 
     private fun exerciseDraw(mode: String) {
         withActivity { activity ->
-            instrumentation.runOnMainSync {
-                activity.prepareWindow()
-                assertNotNull(activity.window.peekDecorView())
-                assertFalse(activity.window.peekDecorView().isAttachedToWindow)
-                activity.subscribe()
-                activity.subscription.onResumed()
-                activity.attachWindow()
-                activity.cancelInDraw = mode == "cancel"
-            }
+            prepareSubscription(activity, mode)
             activity.vetoed.awaitMilestone("attached window reaches the closed pre-draw gate")
             instrumentation.runOnMainSync {
                 assertTrue(activity.window.peekDecorView().isAttachedToWindow)
@@ -77,26 +69,51 @@ class FirstDrawSubscriptionTest {
                 instrumentation.runOnMainSync {
                     assertTrue(activity.signals.isEmpty())
                     assertEquals(0, activity.clockReads)
+                    assertEquals(0, activity.nanoReads)
+                    activity.assertRetired()
+                    if (mode == "cancel") {
+                        assertTrue("cancellation assertion reached; trace=${activity.events}", activity.cancellationReached)
+                    }
                 }
                 return
             }
-            activity.delivered.awaitMilestone("first draw delivers the subscribed signal")
-            activity.sentinel.awaitMilestone("ordinary sentinel runs")
-            instrumentation.runOnMainSync {
-                assertEquals(1, activity.signals.size)
-                assertSame(activity.token, activity.signals.single().token)
-                assertEquals(123L, activity.signals.single().drawEpochNs)
-                assertEquals(-456L, activity.signals.single().drawNs)
-                assertTrue(activity.events.indexOf("view") < activity.events.indexOf("nano"))
-                assertTrue(activity.events.indexOf("nano") < activity.events.indexOf("epoch"))
-                assertTrue(activity.events.indexOf("sink") < activity.events.indexOf("sentinel"))
-                activity.fixtureView.invalidate()
-            }
-            activity.redrawn.awaitMilestone("another frame draws")
-            instrumentation.waitForIdleSync()
-            instrumentation.runOnMainSync {
-                assertEquals(1, activity.signals.size)
-            }
+            assertDeliveryAndRedraw(activity)
+        }
+    }
+
+    private fun prepareSubscription(
+        activity: GatedDrawActivity,
+        mode: String,
+    ) {
+        instrumentation.runOnMainSync {
+            activity.prepareWindow()
+            assertNotNull(activity.window.peekDecorView())
+            assertFalse(activity.window.peekDecorView().isAttachedToWindow)
+            activity.subscribe()
+            activity.subscription.onResumed()
+            activity.attachWindow()
+            activity.cancelInDraw = mode == "cancel"
+        }
+    }
+
+    private fun assertDeliveryAndRedraw(activity: GatedDrawActivity) {
+        activity.delivered.awaitMilestone("first draw delivers the subscribed signal")
+        activity.sentinel.awaitMilestone("ordinary sentinel runs")
+        instrumentation.runOnMainSync {
+            assertEquals(1, activity.signals.size)
+            assertSame(activity.token, activity.signals.single().token)
+            assertEquals(123L, activity.signals.single().drawEpochNs)
+            assertEquals(-456L, activity.signals.single().drawNs)
+            activity.assertOrder("draw:1", "sentinel-post", "enqueue:1", "view", "nano", "epoch", "sink", "sentinel")
+            activity.fixtureView.invalidate()
+        }
+        activity.redrawn.awaitMilestone("another frame draws")
+        instrumentation.waitForIdleSync()
+        instrumentation.runOnMainSync {
+            assertEquals(1, activity.signals.size)
+            assertEquals(1, activity.clockReads)
+            assertEquals(1, activity.nanoReads)
+            activity.assertRetired()
         }
     }
 
@@ -111,8 +128,11 @@ class FirstDrawSubscriptionTest {
                 assertEquals(Build.VERSION.SDK_INT < 29, activity.decorAbsentAtResume)
                 assertTrue(activity.decorPresentAtProbe)
                 assertEquals(1, activity.signals.size)
-                assertTrue(activity.events.contains("traversal"))
-                assertTrue(activity.events.indexOf("ready") < activity.events.indexOf("traversal"))
+                activity.assertOrder("witness-ready", "draw:1", "enqueue:1", "nano", "epoch", "sink")
+                if (activity.decorAbsentAtResume) {
+                    activity.assertOrder("witness-ready", "run:0", "draw:1", "enqueue:1")
+                }
+                activity.assertRetired()
             }
         }
     }
@@ -154,11 +174,18 @@ class GatedDrawActivity : Activity() {
     val redrawn = CountDownLatch(1)
     val destroyed = CountDownLatch(1)
     var clockReads = 0
+    var nanoReads = 0
+    private var frame = 0
+    private var inTraversal = false
+    private val queued = mutableMapOf<Runnable, Runnable>()
+    private val mainQueue = MainDrawQueue()
     val token = Any()
     val vetoed = CountDownLatch(1)
     val drawn = CountDownLatch(1)
     val delivered = CountDownLatch(1)
     var cancelInDraw = false
+    var cancellationReached = false
+    private var cancellationRegistration: Pair<ViewTreeObserver, ViewTreeObserver.OnDrawListener>? = null
     var allowDraw = false
     var decorAbsentBeforeSubscription = false
     var decorAbsentAfterSubscription = false
@@ -166,6 +193,30 @@ class GatedDrawActivity : Activity() {
     var decorAbsentAtResume = false
     var decorPresentAtProbe = false
     private val handler = Handler(Looper.getMainLooper())
+    private val queue =
+        object : DrawQueue {
+            override fun post(task: Runnable): Boolean {
+                events.add("enqueue:$frame")
+                if (inTraversal) events.add("draw-enqueue")
+                val wrapper =
+                    Runnable {
+                        queued.remove(task)
+                        events.add("run:$frame")
+                        task.run()
+                    }
+                queued[task] = wrapper
+                return mainQueue.post(wrapper).also { if (!it) queued.remove(task) }
+            }
+
+            override fun remove(task: Runnable) {
+                queued.remove(task)?.let { mainQueue.remove(it) }
+            }
+        }
+
+    fun assertRetired() {
+        assertTrue("no pending subscription callbacks", queued.isEmpty())
+    }
+
     private val probe =
         Runnable {
             decorPresentAtProbe = window.peekDecorView() != null
@@ -187,10 +238,10 @@ class GatedDrawActivity : Activity() {
                     Log.i("TTID-3", "resume: decorAbsent=$decorAbsentAtResume")
                     val message = Message.obtain(handler, probe)
                     message.isAsynchronous = true
-                    handler.sendMessageAtFrontOfQueue(message)
-                    // Front insertion places the subscription's absent-decor probe ahead of ours.
-                    subscription.onResumed()
                     if (!decorAbsentAtResume) witnessReadiness()
+                    subscription.onResumed()
+                    // Install the witness before the subscription's bounded probe arms on attach.
+                    handler.sendMessageAtFrontOfQueue(message)
                 }
 
                 override fun destroyed(
@@ -212,13 +263,55 @@ class GatedDrawActivity : Activity() {
         decorAbsentAfterSubscription = window.peekDecorView() == null
     }
 
+    private var witness: Pair<ViewTreeObserver, ViewTreeObserver.OnDrawListener>? = null
+    private val witnessAttachment =
+        object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) {
+                armWitness(view)
+            }
+
+            override fun onViewDetachedFromWindow(view: View) {
+                removeWitness()
+            }
+        }
+
     private fun witnessReadiness() {
         val decor = checkNotNull(window.peekDecorView())
-        events.add("ready")
-        decor.viewTreeObserver.addOnPreDrawListener {
-            events.add("traversal")
-            true
-        }
+        decor.addOnAttachStateChangeListener(witnessAttachment)
+        if (decor.isAttachedToWindow) armWitness(decor)
+        events.add("witness-ready")
+    }
+
+    private fun armWitness(view: View) {
+        val observer = view.viewTreeObserver
+        val listener =
+            ViewTreeObserver.OnDrawListener {
+                frame++
+                inTraversal = true
+                events.add("draw:$frame")
+                if (frame == 1) {
+                    events.add("sentinel-post")
+                    handler.post {
+                        events.add("sentinel")
+                        sentinel.countDown()
+                    }
+                }
+            }
+        witness = observer to listener
+        observer.addOnDrawListener(listener)
+    }
+
+    private fun removeWitness() {
+        witness?.let { (observer, listener) -> if (observer.isAlive) observer.removeOnDrawListener(listener) }
+        witness = null
+    }
+
+    fun assertOrder(vararg ordered: String) {
+        val indices = ordered.map { events.indexOf(it) }
+        assertTrue(
+            "Expected ${ordered.toList()}; API=${Build.VERSION.SDK_INT}, trace=$events",
+            indices.all { it >= 0 } && indices.zipWithNext().all { (a, b) -> a < b },
+        )
     }
 
     fun subscribe() {
@@ -241,8 +334,10 @@ class GatedDrawActivity : Activity() {
                     signals.add(it)
                     delivered.countDown()
                 },
+                queue = queue,
                 nanoTime = {
                     events.add("nano")
+                    nanoReads++
                     -456L
                 },
             )
@@ -257,29 +352,45 @@ class GatedDrawActivity : Activity() {
                 override fun onDraw(canvas: Canvas) {
                     super.onDraw(canvas)
                     events.add("view")
+                    inTraversal = false
                     if (drawn.count == 0L) {
                         redrawn.countDown()
-                    } else {
-                        handler.post {
-                            events.add("sentinel")
-                            sentinel.countDown()
-                        }
                     }
                     drawn.countDown()
                 }
             }
         setContentView(fixtureView)
-        var cancellationRegistered = false
+        witnessReadiness()
+        var traversalWitnessed = false
         gate =
             ViewTreeObserver
                 .OnPreDrawListener {
                     if (!allowDraw) vetoed.countDown()
-                    if (allowDraw && cancelInDraw && !cancellationRegistered) {
-                        cancellationRegistered = true
-                        window.decorView.viewTreeObserver.addOnDrawListener { subscription.cancel() }
+                    if (allowDraw && !traversalWitnessed) {
+                        traversalWitnessed = true
+                        if (cancelInDraw) installCancellationListener()
                     }
                     allowDraw
                 }.also { window.decorView.viewTreeObserver.addOnPreDrawListener(it) }
+    }
+
+    private fun installCancellationListener() {
+        val observer = window.decorView.viewTreeObserver
+        var fired = false
+        val listener =
+            ViewTreeObserver.OnDrawListener {
+                if (!fired) {
+                    fired = true
+                    events.add("cancel-pending:${queued.size}")
+                    val diagnostic = "API=${Build.VERSION.SDK_INT}, trace=$events"
+                    assertTrue("observer queued during this draw; $diagnostic", events.contains("draw-enqueue"))
+                    assertEquals("delivery pending on first cancellation draw; $diagnostic", 1, queued.size)
+                    subscription.cancel()
+                    cancellationReached = true
+                }
+            }
+        cancellationRegistration = observer to listener
+        observer.addOnDrawListener(listener)
     }
 
     fun attachWindow() {
@@ -292,6 +403,12 @@ class GatedDrawActivity : Activity() {
 
     fun release() {
         allowDraw = true
+        window.peekDecorView()?.removeOnAttachStateChangeListener(witnessAttachment)
+        removeWitness()
+        cancellationRegistration?.let { (observer, listener) ->
+            if (observer.isAlive) observer.removeOnDrawListener(listener)
+        }
+        cancellationRegistration = null
         application.unregisterActivityLifecycleCallbacks(callbacks)
         handler.removeCallbacks(probe)
         if (::subscription.isInitialized) subscription.cancel()

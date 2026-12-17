@@ -34,7 +34,7 @@ class FirstDrawSubscriptionTest {
             val sink = mockk<(FirstDrawSignal) -> Unit>()
             val subscription = FirstDrawSubscription(window, Any(), clock, sink, queue, nanoTime)
             draws.single().onDraw()
-            tasks.toList().forEach { it.run() }
+            drain()
             draws.single().onDraw()
             verify(exactly = 0) { clock.now() }
             verify(exactly = 0) { nanoTime.invoke() }
@@ -73,9 +73,11 @@ class FirstDrawSubscriptionTest {
         val nanoTime = mockk<() -> Long>()
         val stale = mutableListOf<Runnable>()
         val observers = mutableListOf<ViewTreeObserver>()
+        val views = mutableListOf<View>()
         activities.forEach { activity ->
             with(DrawingWindow()) {
                 observers.add(observer)
+                views.add(view)
                 subscriptions[activity] = FirstDrawSubscription(window, Any(), clock, sink, queue, nanoTime)
                 draws.single().onDraw()
                 stale.add(tasks.last())
@@ -90,11 +92,13 @@ class FirstDrawSubscriptionTest {
         }
         assertThat(tasks).doesNotContainAnyElementsOf(stale)
         stale.forEach { it.run() }
-        tasks.toList().forEach { it.run() }
+        pending.drain()
         verify(exactly = 0) { clock.now() }
         verify(exactly = 0) { nanoTime.invoke() }
         verify(exactly = 0) { sink.invoke(any()) }
         observers.forEach { observer -> verify(exactly = 1) { observer.removeOnDrawListener(any()) } }
+        views.forEach { view -> verify(exactly = 1) { view.removeOnAttachStateChangeListener(any()) } }
+        assertThat(tasks).isEmpty()
     }
 
     @Test
@@ -112,8 +116,31 @@ class FirstDrawSubscriptionTest {
             draws.last().onDraw()
             assertThat(tasks).hasSize(1)
             subscription.cancel()
-            tasks.toList().forEach { it.run() }
+            drain()
             verify(exactly = 1) { observer.removeOnDrawListener(draws.last()) }
+        }
+    }
+
+    @Test
+    fun `delivered subscription retires both registrations and ignores later draws`() {
+        with(DrawingWindow()) {
+            val clock = mockk<AndroidClock>()
+            every { clock.now() } returns 123L
+            val nanoTime = mockk<() -> Long>()
+            every { nanoTime.invoke() } returns -456L
+            val sink = mockk<(FirstDrawSignal) -> Unit>(relaxed = true)
+            val token = Any()
+            FirstDrawSubscription(window, token, clock, sink, queue, nanoTime)
+            draws.single().onDraw()
+            assertThat(tasks).hasSize(1)
+            drain()
+            verify(exactly = 1) { sink.invoke(FirstDrawSignal(token, -456L, 123L)) }
+            verify(exactly = 1) { clock.now() }
+            verify(exactly = 1) { nanoTime.invoke() }
+            verify(exactly = 1) { observer.removeOnDrawListener(draws.single()) }
+            verify(exactly = 1) { view.removeOnAttachStateChangeListener(attachment.captured) }
+            draws.single().onDraw()
+            assertThat(tasks).isEmpty()
         }
     }
 
@@ -156,6 +183,10 @@ class FirstDrawSubscriptionTest {
     private open class PendingQueue {
         val tasks = mutableListOf<Runnable>()
         val queue = mockk<DrawQueue>()
+
+        fun drain() {
+            while (tasks.isNotEmpty()) tasks.removeAt(0).run()
+        }
 
         init {
             every { queue.post(any()) } answers { tasks.add(firstArg()) }

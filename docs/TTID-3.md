@@ -171,7 +171,7 @@ mostly for the fixture and lifecycle coverage.
 | ID | Observable requirement and local verification |
 | --- | --- |
 | AC1 | Verify readiness at separate milestones. For standard resume on API 23 and API 29, assert `peekDecorView()` is null before and after subscribing. On API 23 it remains null at the real application resume callback and becomes available to the bounded queued probe; on API 29 it is already available at that callback. Verify subscription readiness at the resume recheck or bounded queued probe before first traversal, then receive exactly one signal. In the gated attachment case, assert decor exists and `isAttachedToWindow` is false before explicitly attaching the Activity decor. After it attaches, verify a vetoed traversal still produces no signal. Open the draw gate and verify delivery on the first permitted draw. |
-| AC2 | Verify timing and one-shot delivery on the real Handler. Record a fixture View's `onDraw(Canvas)` after tree-observer dispatch and queue an ordinary sentinel after that marker in the same dispatch. Assert the fixture draw precedes both controlled clock reads, the sink receives the exact token and both expected nanosecond values on main, and delivery precedes the sentinel. Invalidate and redisplay the same window. Witness a further draw and verify there is still one signal and no owned draw or attach listener. |
+| AC2 | Verify timing and one-shot delivery on the real Handler. Record a fixture View's `onDraw(Canvas)` after tree-observer dispatch and queue an ordinary sentinel from an earlier draw listener in the same dispatch before the subscription queues delivery. Assert the fixture draw precedes both controlled clock reads, the sink receives the exact token and both expected nanosecond values on main, and delivery precedes the sentinel. Invalidate and redisplay the same window. Witness a further draw and verify there is still one signal and no owned draw or attach listener. |
 | AC3 | Destroy a real gated Activity before first draw. Drain the queue and verify zero signals, no pending callbacks and release of its listeners. Reattach before the first draw in the delayed-window case to check that the old observer cannot report and the live one delivers once. |
 | AC4 | Verify each cancellation or rejection boundary using the focused cases below. Every retired subscription ends with zero signals and zero clock reads. |
 | AC5 | Existing module tests pass and `apiCheck` keeps the empty API baseline. Inspect the diff for unchanged SPI install and uninstall, default agent dependencies, and absence of emitted telemetry. Run repository formatting and checks. |
@@ -212,7 +212,7 @@ ordering, clock domains and cancellation, and satisfy CODEOWNERS and automated r
 The proposed tier is Tier 2 for an internal, unwired increment. Only a human merges.
 [Contributing](../CONTRIBUTING.md) · [CODEOWNERS](../.github/CODEOWNERS)
 
-## Implementation checkpoint (uncommitted)
+## Implementation and review checkpoint
 
 The coordinator reported that both API 23 and API 29 reached the intended missing-delivery
 assertion with the inert scaffold after the fixture view drew. Subsequent logs at the real
@@ -220,11 +220,22 @@ application resume callback showed `decorAbsent=true` on API 23 and `decorAbsent
 on API 29; both diagnostic probes reported decor present. The owner approved revised
 AC1 (q3): readiness can occur at the resume recheck or bounded queued probe before first
 traversal. The revised test retains both paths, verifies platform-specific callback
-observations and expects one signal. Final candidate execution remains pending.
+observations and expects one signal. The prior verified candidate is `c7d86953d2b6ba26d81e3da4e9da416f0fbdb90e`:
+the coordinator's matching logs record module unit tests, repository `apiCheck`/`check`,
+instrumentation APK assembly and four device cases passing on both API 23 and API 29.
+Independent review identified evidence gaps in those tests, not a behavior change.
 
 The implementation remains unwired. Focused tests cover clock/draw/sentinel ordering,
 redraw one-shot behavior, detach/reattach stale registrations, real destruction before
 draw, and pending-delivery destruction/shutdown routing. Rejection has a separate case;
 accepted pending cancellation, stale delivery and idempotence share the lifecycle case.
-Listener removal is asserted against captured registrations in unit coverage. Device
-acceptance and build results for the current uncommitted candidate remain unverified.
+Listener removal is asserted against captured registrations in unit coverage.
+Review follow-up observes actual subscription queue operations through a
+real `MainDrawQueue` delegate, requires delivery enqueue on the first permitted draw dispatch, and queues
+the ordinary sentinel from a preceding listener in that same draw dispatch. Pre-draw
+callbacks are not counted as draws because they can occur without a draw. It asserts pending delivery
+inside cancellation, both clock counters and drained callbacks; focused unit evidence
+asserts draw and attachment registration removal after completion and cancellation.
+The coordinator verified this follow-up with formatting, repository `apiCheck`/`check`,
+instrumentation APK assembly and all four strengthened device cases on each of API 23
+and API 29 (`review-fix-03` logs). Independent re-review remains pending.
