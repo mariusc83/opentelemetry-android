@@ -33,3 +33,16 @@ before building RUM. Suppression skips install and uninstall; discovery still oc
 
 None yet. This module does not measure launch timing, observe drawing, or emit
 spans, logs or metrics. Existing startup and activity instrumentation is unchanged.
+
+## Early process capture
+
+Packaging this artifact starts a non-exported provider in the default application
+process, even when SPI installation is suppressed or RUM is never built. It records
+one process-local monotonic process-start estimate: projected process uptime on
+API 24+ when plausible, otherwise provider-entry time. The value is unavailable
+before publication or when the provider is removed, disabled, or absent from the
+Activity process. No ordering relative to other providers is assumed.
+
+An internal Activity adapter forwards creation and destruction facts but is not yet
+registered by the instrumentation. Draw observation, classification and telemetry
+remain deferred. Provider overhead and packaged consumer startup are not measured.
