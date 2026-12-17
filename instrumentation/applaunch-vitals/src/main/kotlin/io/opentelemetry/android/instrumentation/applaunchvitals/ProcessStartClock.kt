@@ -5,6 +5,14 @@
 
 package io.opentelemetry.android.instrumentation.applaunchvitals
 
+/**
+ * Projects process start onto the sleep-excluding [System.nanoTime] clock used for first draw.
+ * [startUptimeMs] and [uptimeMs] are boot-relative milliseconds. [sampledNs] is the nanoTime
+ * reading taken next to [uptimeMs]. [fallbackNs] is the earlier provider-entry nanoTime reading.
+ *
+ * Subtracting the uptime age avoids comparing the clocks' different origins. Keep the provider
+ * reading if the projection is later than provider entry or more than ten seconds earlier.
+ */
 internal fun processStartNs(
     fallbackNs: Long,
     startUptimeMs: Long,

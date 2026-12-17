@@ -18,6 +18,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import kotlin.random.Random
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28, 29])
@@ -34,21 +35,26 @@ class LaunchActivityCallbacksTest {
                 assertThat(activity.inSuperOnCreate).isTrue()
             }
         }
-        val callbacks = LaunchActivityCallbacks(sink) { 123L }
+        val firstCreatedNs = Random(1940).nextLong(Long.MAX_VALUE - 2)
+        var clockNs = firstCreatedNs
+        val callbacks = LaunchActivityCallbacks(sink) { clockNs }
         application.registerActivityLifecycleCallbacks(callbacks)
         try {
             val controller = Robolectric.buildActivity(FixtureActivity::class.java).setup()
             val activity = controller.get()
-            verify(exactly = 1) { sink.created(refEq(activity), 123L) }
+            verify(exactly = 1) { sink.created(refEq(activity), firstCreatedNs) }
             controller.pause().stop().destroy()
             verify(exactly = 1) { sink.destroyed(refEq(activity), false) }
 
+            clockNs = firstCreatedNs + 1
             val changing = Robolectric.buildActivity(FixtureActivity::class.java).setup()
+            verify(exactly = 1) { sink.created(refEq(changing.get()), firstCreatedNs + 1) }
             changing.get().changing = true
             changing.pause().stop().destroy()
             verify(exactly = 1) { sink.destroyed(refEq(changing.get()), true) }
+            clockNs = firstCreatedNs + 2
             val replacement = Robolectric.buildActivity(FixtureActivity::class.java).setup()
-            verify(exactly = 1) { sink.created(refEq(replacement.get()), 123L) }
+            verify(exactly = 1) { sink.created(refEq(replacement.get()), firstCreatedNs + 2) }
             replacement.pause().stop().destroy()
         } finally {
             application.unregisterActivityLifecycleCallbacks(callbacks)
