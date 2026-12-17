@@ -27,37 +27,35 @@ class AppLaunchVitalsInstrumentationTest(
 ) {
     @Test
     fun `discovery and lifecycle follow host suppression in fresh hosts`() {
-        repeat(2) { verifyFreshHostLifecycle() }
-    }
-
-    private fun verifyFreshHostLifecycle() {
-        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
-        var activeRum: OpenTelemetryRum? = null
-        try {
-            observeProviderLifecycle()
-            val context = RuntimeEnvironment.getApplication()
-            val builder = RumBuilder.builder(context, hostConfig())
-            val expectedCalls = if (suppressed) 0 else 1
-            assertProviderDiscovered(builder)
-            verify(exactly = 0) { anyConstructed<AppLaunchVitalsInstrumentation>().install(any(), any()) }
-
-            val rum = builder.build()
-            activeRum = rum
-
-            assertInstallCalls(context, rum, expectedCalls)
-            verify(exactly = 0) { anyConstructed<AppLaunchVitalsInstrumentation>().uninstall(any(), any()) }
-
-            rum.shutdown()
-            activeRum = null
-
-            assertInstallCalls(context, rum, expectedCalls)
-            assertUninstallCalls(context, rum, expectedCalls)
-        } finally {
+        repeat(2) {
+            val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+            var activeRum: OpenTelemetryRum? = null
             try {
-                activeRum?.shutdown()
+                observeProviderLifecycle()
+                val context = RuntimeEnvironment.getApplication()
+                val builder = RumBuilder.builder(context, hostConfig())
+                val expectedCalls = if (suppressed) 0 else 1
+                assertProviderDiscovered(builder)
+                verify(exactly = 0) { anyConstructed<AppLaunchVitalsInstrumentation>().install(any(), any()) }
+
+                val rum = builder.build()
+                activeRum = rum
+
+                assertInstallCalls(context, rum, expectedCalls)
+                verify(exactly = 0) { anyConstructed<AppLaunchVitalsInstrumentation>().uninstall(any(), any()) }
+
+                rum.shutdown()
+                activeRum = null
+
+                assertInstallCalls(context, rum, expectedCalls)
+                assertUninstallCalls(context, rum, expectedCalls)
             } finally {
-                Thread.setDefaultUncaughtExceptionHandler(previousHandler)
-                unmockkConstructor(AppLaunchVitalsInstrumentation::class)
+                try {
+                    activeRum?.shutdown()
+                } finally {
+                    Thread.setDefaultUncaughtExceptionHandler(previousHandler)
+                    unmockkConstructor(AppLaunchVitalsInstrumentation::class)
+                }
             }
         }
     }
