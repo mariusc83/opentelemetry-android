@@ -67,10 +67,11 @@ in PR 3. No process-wide registry or production SPI wiring is needed here.
    timestamp and destruction callbacks intact. No callback replacement or recurring polling.
 2. **Wait for attachment.** Once decor exists, subscribe to its attach state and check
    `isAttachedToWindow`. Register one draw listener on the live `ViewTreeObserver` of
-   the attached decor. Track which observer owns the registration. If decor detaches before
-   drawing, retire that registration and rearm on the next attachment using the current
-   observer. Skip removal from a dead observer. Any removal deferred past reattachment
-   targets the original listener, so it cannot remove the replacement registration.
+   the attached decor. This avoids the pre-26 floating observer, which could lose a
+   draw listener on attach. Track which observer owns the registration. If decor detaches
+   before drawing, retire that registration and rearm on the next attachment using the
+   current observer. Skip removal from a dead observer. Any removal deferred past
+   reattachment targets the original listener, so it cannot remove the replacement.
 3. **Queue one delivery.** The first valid `onDraw` claims the subscription and queues
    a single `Runnable` as an asynchronous `Message` with
    `Handler(Looper.getMainLooper()).sendMessageAtFrontOfQueue`. `Message.setAsynchronous`
@@ -78,17 +79,22 @@ in PR 3. No process-wide registry or production SPI wiring is needed here.
    state and do nothing. Delivery runs after dispatch returns, reads both clocks, marks
    the subscription complete and releases listeners before invoking the sink. This is a
    main-thread draw proxy whose timestamp includes the remainder of that main-thread turn.
+   Later front-of-queue posts can overtake earlier ones. TTID-4 must use candidate identity
+   to match a signal and treat draw chronology across subscriptions as unspecified.
    [Handler](https://developer.android.com/reference/android/os/Handler#sendMessageAtFrontOfQueue(android.os.Message)) ·
-   [Message](https://developer.android.com/reference/android/os/Message#setAsynchronous(boolean))
+   [Message](https://developer.android.com/reference/android/os/Message#setAsynchronous(boolean)) ·
+   [API 29 queue insertion](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-10.0.0_r1/core/java/android/os/MessageQueue.java#L508)
 4. **Cancel and release.** Destruction, including configuration replacement, cancels the
-   matching subscription. Shutdown cancels every subscription owned by the caller. Cancel
-   idempotently on main: mark terminal first, remove the exact pending probe and delivery
-   callbacks, release listeners and references, and guard entry points against stale work.
-   Draw-listener removal stays outside draw dispatch, including cancellation initiated
-   by another draw callback. Defer physical removal when needed while keeping cancellation
-   immediate and retaining only what cleanup needs. A draw already claimed stays valid
-   across detach until destruction, explicit cancellation or delivery. If enqueue fails,
-   drop the sample, retire the subscription and clean up where the main looper still runs.
+   matching subscription. Shutdown cancels every subscription owned by the caller.
+   Cancellation marks the subscription terminal immediately on main, removes the exact
+   pending probe and delivery callbacks, and is safe to repeat. It queues physical removal
+   of any draw listener independently of delivery or layout because a caller may be inside
+   another listener's draw callback. The cleanup targets the captured observer and listener.
+   Release subscription references promptly and keep only what the queued cleanup needs.
+   Stale callbacks stay inert. A claimed draw stays valid across detach until destruction,
+   explicit cancellation or delivery. If enqueue fails, drop the sample, retire the
+   subscription and run cleanup if the looper can still accept it.
+   [API 29 draw dispatch guard](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-10.0.0_r1/core/java/android/view/ViewTreeObserver.java#L673)
 
 All lifecycle, attachment, draw, delivery and cancellation state belongs to the main
 thread. A future off-main shutdown caller must marshal cancellation to main and define
@@ -113,8 +119,21 @@ has no consumer migration, storage or runtime dependency change.
   decor creation in the same turn. These are source-based constraints. No failed PR 3
   prototype or device run was supplied. [OnPreDrawListener](https://developer.android.com/reference/android/view/ViewTreeObserver.OnPreDrawListener)
 - **Defer broader capture mechanisms.** Forcing decor creation can change the host's
-  window setup. Polling indefinitely or wrapping `Window.Callback` adds work or competes
-  with app code. Frame metrics would exclude API 23 and change the observation boundary.
+  window setup. Retain the bounded resume probe over polling or Sentry's `Window.Callback`
+  wrapper, which adds ownership and interoperability costs. Frame metrics would exclude
+  API 23 and change the observation boundary. [Sentry 8.67.0](https://github.com/getsentry/sentry-java/blob/8.67.0/sentry-android-core/src/main/java/io/sentry/android/core/internal/util/FirstDrawDoneListener.java) ·
+  [Frame metrics callback](https://developer.android.com/reference/android/view/Window.OnFrameMetricsAvailableListener)
+- **Adopt attachment gating and cleanup independent of layout.** Firebase's attachment
+  workaround supports waiting for a live, attached observer on API 23. Its global layout
+  cleanup is insufficient when the window has no subsequent traversal. Adopt the queued
+  cleanup used by Sentry with the registered observer/listener pair captured by this
+  subscription. No new runtime dependency is needed. [Firebase draw listener](https://github.com/firebase/firebase-android-sdk/blob/master/firebase-perf/src/main/java/com/google/firebase/perf/util/FirstDrawDoneListener.java) ·
+  [Sentry draw cleanup](https://github.com/getsentry/sentry-java/blob/8.67.0/sentry-android-core/src/main/java/io/sentry/android/core/internal/util/FirstDrawDoneListener.java#L103)
+- **Preserve the two clock domains and leave cross-window ordering unspecified.** The
+  research review confirmed that host monotonic time can include deep sleep and that
+  front insertion permits later posts to overtake earlier ones. Keep epoch sampling
+  independent and leave the render-to-delivery delay unmeasured. The future event can
+  describe this timing as a main-thread draw proxy. [Android clocks](https://developer.android.com/reference/android/os/SystemClock)
 - **Adapt the shared harness to the signal boundary.** Use a recording draw sink in
   PR 3. The shared `OpenTelemetryRumRule` observes emitted records and belongs with
   reporter or SDK integration coverage. Verify on device whether the post-resume probe
@@ -123,11 +142,13 @@ has no consumer migration, storage or runtime dependency change.
 
 **Resource estimate.** Each pending window retains one subscription, one attachment
 listener and at most one active draw listener. An unresolved resume can post one probe.
-A claimed draw posts one delivery and reads two clocks. Removing a pending callback can
-scan the main queue during cancellation. There is no steady-state per-frame work after
-cleanup. The gap from `onDraw` to delivery depends on the rest of traversal and queue
-scheduling. It has not been measured. The ordering test resolves the readiness uncertainty.
+A claimed draw posts one delivery and reads two clocks. Cancellation may post one cleanup
+for the active draw registration and scan the queue to remove pending callbacks. There is
+no steady-state per-frame work after cleanup. The gap from `onDraw` to delivery depends on
+the rest of traversal and queue scheduling. The device ordering test checks readiness.
 PR 3 needs no startup benchmark unless it exposes a persistent listener or extra traversals.
+The research estimate is two to four engineering days with API 23 and 29 emulators available,
+mostly for the fixture and lifecycle coverage.
 
 ## Implementation and local acceptance
 
@@ -135,24 +156,38 @@ PR 3 needs no startup benchmark unless it exposes a persistent listener or extra
    `src/androidTest/`. Use `AndroidJUnitRunner` and only the needed existing catalog
    dependencies, following [native-crash](../instrumentation/native-crash/build.gradle.kts).
    Keep the fixture in the test APK. Wire the adapter into a test-owned subscription and
-   use controlled clock values. Use a visibility gate for attachment and a separate
-   `OnPreDrawListener` gate for traversal. Use bounded waits for explicit milestones
-   off main, release gates and unregister callbacks in test cleanup.
+   use controlled clock values. For standard resume, let the framework create decor
+   without an early `setContentView`. Use a visibility gate for delayed attachment and
+   a separate `OnPreDrawListener` gate for traversal. Use bounded waits for explicit
+   milestones off main, release gates and unregister callbacks in test cleanup.
 2. Start with the delayed-window test failing for missing delivery. Add the internal
-   observer and readiness signal. Exercise the cancellation gap deterministically by
-   holding the posted delivery in a controllable queue seam if needed. Cancel on main,
-   check callback removal, then explicitly run the saved stale runnable to verify the
-   state guard. Keep at least one device case on the real Handler path.
+   observer and readiness signal. Use the real Handler for queue ordering and in-dispatch
+   cancellation. Use a focused controlled queue for destruction and shutdown routing,
+   stale delivery and enqueue rejection. Keep listener cleanup observable and reuse the
+   same Activity fixture and recording sink across the device cases.
 3. Update the module README for the internal draw signal, its timing boundary and its
    cancellation semantics. No public guide, changelog entry or API dump is planned.
 
 | ID | Observable requirement and local verification |
 | --- | --- |
-| AC1 | Subscribe before decor is available and verify a peek does not create it. Exercise standard framework creation during resume and a window whose visibility delays attachment. Verify silence while unattached and while an attached traversal is vetoed. Open the gates and record exactly one draw. On API 23 and API 29, verify the readiness probe can observe framework-created decor in time. |
-| AC2 | On the real Handler path, record a fixture draw marker, the sink invocation and an ordinary main-queue sentinel pending from that draw turn. Assert marker, delivery, sentinel order. Use distinct controlled clocks with reads observable after draw dispatch and compare the exact token and both nanosecond values. Invalidate and redisplay the same window and verify a subsequent draw occurs, with one delivered signal in total and no owned draw or attach registration left. |
+| AC1 | Verify readiness at separate milestones. For standard resume on API 23 and API 29, assert `peekDecorView()` is null before and after subscribing, remains null at the resume readiness callback, and becomes non-null in the queued probe before the first traversal. In the gated attachment case, assert decor exists and `isAttachedToWindow` is false before releasing visibility. After it attaches, verify a vetoed traversal still produces no signal. Open the draw gate and verify delivery on the first permitted draw. |
+| AC2 | Verify timing and one-shot delivery on the real Handler. Queue an ordinary sentinel during pre-draw and record a fixture View's `onDraw(Canvas)` after tree-observer dispatch. Assert the fixture draw precedes both controlled clock reads, the sink receives the exact token and both expected nanosecond values on main, and delivery precedes the sentinel. Invalidate and redisplay the same window. Witness a further draw and verify there is still one signal and no owned draw or attach listener. |
 | AC3 | Destroy a real gated Activity before first draw. Drain the queue and verify zero signals, no pending callbacks and release of its listeners. Reattach before the first draw in the delayed-window case to check that the old observer cannot report and the live one delivers once. |
-| AC4 | When a draw has queued delivery, cancel before it runs through both the matching destruction and owner shutdown paths. Verify that pending work is removed, an explicitly run stale delivery reads neither clock nor calls the sink, and listeners are released. Repeat cancellation to establish idempotence. |
+| AC4 | Verify each cancellation or rejection boundary using the focused cases below. Every retired subscription ends with zero signals and zero clock reads. |
 | AC5 | Existing module tests pass and `apiCheck` keeps the empty API baseline. Inspect the diff for unchanged SPI install and uninstall, default agent dependencies, and absence of emitted telemetry. Run repository formatting and checks. |
+
+AC4 focused cases
+
+- **Cancellation during draw dispatch.** On a real Activity, cancel from a fixture
+  `OnDrawListener` that runs after the observer queues delivery. Verify listeners are
+  removed once dispatch unwinds, without an exception or another layout pass.
+- **Destruction and shutdown with pending delivery.** With delivery held in a controlled
+  queue, destroy one candidate and verify other subscriptions remain active. Exercise
+  shutdown with multiple pending subscriptions and verify they all retire. Check removal
+  of the queued callbacks, repeat cancellation, and explicitly run a saved stale delivery
+  to verify the terminal-state guard.
+- **Enqueue rejection.** Have the controlled queue reject delivery while accepting
+  cleanup. Verify the subscription retires, releases its listeners and posts no retry.
 
 ```sh
 ./gradlew :instrumentation:applaunch-vitals:connectedDebugAndroidTest
@@ -168,9 +203,10 @@ queue behavior. They provide no measurement of presentation latency or export re
 
 ## Approval and review
 
-Before implementation, approve size S, AC1–AC5 and the readiness strategy, including
-the bounded resume probe and the first-draw proxy sampled at delivery. No separate
-product choice is needed unless the device test invalidates that readiness assumption.
+Before implementation, approve size S, AC1–AC5, the bounded resume probe, the first-draw
+proxy sampled at delivery, and immediate cancellation with queued listener removal.
+If the device gate invalidates the probe's readiness assumption, return to design with
+the ordering trace before choosing a broader hook.
 Request independent Android instrumentation review of the final candidate's window
 ordering, clock domains and cancellation, and satisfy CODEOWNERS and automated review.
 The proposed tier is Tier 2 for an internal, unwired increment. Only a human merges.
