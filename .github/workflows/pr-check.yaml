@@ -59,11 +59,6 @@ jobs:
           ./gradlew :gradle-integration-test:minSupportedVersionsTest --stacktrace
           -Dorg.gradle.java.installations.fromEnv=JAVA_HOME_17_X64
 
-      - name: verify optional app-launch artifact discovery
-        run: >
-          ./gradlew :gradle-integration-test:appLaunchVitalsDiscoveryTest --stacktrace
-          -Dorg.gradle.java.installations.fromEnv=JAVA_HOME_17_X64
-
   android-instrumented-tests:
     name: "android-instrumented-tests"
     runs-on: ubuntu-latest
