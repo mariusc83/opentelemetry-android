@@ -27,7 +27,12 @@ class LaunchActivityCallbacksTest {
         val application = RuntimeEnvironment.getApplication()
         val sink = mockk<LaunchActivitySink>(relaxed = true)
         every { sink.created(any(), any()) } answers {
-            assertThat(firstArg<FixtureActivity>().beforeSuper).isEqualTo(Build.VERSION.SDK_INT < 29)
+            val activity = firstArg<FixtureActivity>()
+            if (Build.VERSION.SDK_INT >= 29) {
+                assertThat(activity.enteredOnCreate).isFalse()
+            } else {
+                assertThat(activity.inSuperOnCreate).isTrue()
+            }
         }
         val callbacks = LaunchActivityCallbacks(sink) { 123L }
         application.registerActivityLifecycleCallbacks(callbacks)
@@ -52,14 +57,16 @@ class LaunchActivityCallbacksTest {
 
     class FixtureActivity : Activity() {
         var changing = false
-        var beforeSuper = false
+        var enteredOnCreate = false
+        var inSuperOnCreate = false
 
         override fun isChangingConfigurations(): Boolean = changing
 
         override fun onCreate(savedInstanceState: Bundle?) {
-            beforeSuper = true
+            enteredOnCreate = true
+            inSuperOnCreate = true
             super.onCreate(savedInstanceState)
-            beforeSuper = false
+            inSuperOnCreate = false
         }
     }
 }

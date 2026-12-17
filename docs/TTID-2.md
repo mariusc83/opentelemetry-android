@@ -124,7 +124,7 @@ activities or synthetic destruction on process death is available.
 
 | ID | Observable requirement and local evidence |
 | --- | --- |
-| AC1 | `ProcessStartClockTest` proves the projection used on API 24+ using a draw clock with a deliberately distinct uptime origin and verifies the equality and 10-second endpoints. Exercise a negative nanoTime origin and nearby samples across Long wrap. Test one nanosecond outside either bound, future process uptime, unrepresentable conversion, API 23 without invoking the platform uptime supplier, and stable projected process start as simulated wall and sleep-inclusive clocks advance. Rejected cases return the original provider value. |
+| AC1 | `ProcessStartClockTest` proves the projection used on API 24+ using a draw clock with a deliberately distinct uptime origin and verifies the equality and 10-second endpoints. Exercise a negative nanoTime origin and nearby samples across Long wrap. Test one nanosecond outside either bound, future process uptime, unrepresentable conversion, API 23 without invoking the platform uptime supplier, and the correct projection when elapsed time advances during deep sleep and the wall clock has a different origin. Rejected cases return the original provider value. |
 | AC2 | `ProcessStartProviderTest` exercises Android-style provider construction and publication in Robolectric on SDKs 23 and 24, verifying unavailable state before capture and a stable first value after reinitialization with changed samples. Inspect the release AAR manifest for one named, non-exported provider, the authority placeholder and lack of URI grants or process override. Verify that `classes.jar` has its JVM no-arg constructor. This checks the library artifact. The merged, minified app boundary belongs to TTID-6. |
 | AC3 | `LaunchActivityCallbacksTest` registers the adapter on Robolectric's Application and drives an Activity on SDKs 28 and 29. Use a fixture marker around `super.onCreate()` to distinguish phases and assert one creation with the same Activity identity and controlled monotonic time. Exercise normal destruction and configuration recreation, asserting false and true respectively on the destroyed instance, and a distinct creation identity for the replacement. Unregister the test callback in cleanup. If Robolectric cannot faithfully model the recreation flag, use a controlled flag on a fixture Activity for the adapter assertion and record that evidence limit. |
 | AC4 | Run the existing SPI tests alongside the new cases. Inspect the diff and Android Agent runtime dependencies for continued opt-in, no SPI lifecycle wiring and no changes to existing telemetry. Verify the empty API baseline and run formatting and repository checks. |
@@ -146,14 +146,6 @@ constructor. Resolve the AAR path from the assemble output if its filename diffe
 Preserve the empty `.api` file. Record results against the implementation head. Robolectric
 and AAR inspection do not establish device accuracy, Android package-manager ordering,
 or minified startup. Real consumer validation remains in TTID-6.
-
-## Research review
-
-Independent research found no blocking design issue. AC1 now exercises a negative
-clock origin and wraparound explicitly. AC2 now covers provider startup on SDKs 23
-and 24 to exercise the platform guard. AC1 retains the project plan's requirement
-to demonstrate that wall and sleep-inclusive clock changes leave the result unchanged.
-Provider startup overhead and consumer packaging remain unverified.
 
 ## Approved scope and review
 
