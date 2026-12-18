@@ -314,3 +314,19 @@ groups:
         kotlin_logger_emit: true
     brief: >
       This event indicates that a WebSocket opened.
+  - id: event.device.app.mobile.vital
+    type: event
+    name: device.app.mobile.vital
+    stability: development
+    brief: A completed mobile app-launch vital measurement.
+    note: >
+      TTID uses time sampled during queued delivery after draw dispatch, a first-draw
+      proxy rather than a presentation timestamp. WARM also covers launches without
+      a usable cold process timestamp.
+    attributes:
+      - ref: app.launch.vital.name
+        requirement_level: required
+      - ref: app.launch.vital.duration_ns
+        requirement_level: required
+      - ref: start.type
+        requirement_level: required
