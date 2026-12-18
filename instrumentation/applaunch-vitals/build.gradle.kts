@@ -15,6 +15,7 @@ android {
 dependencies {
     implementation(project(":instrumentation:android-instrumentation"))
     implementation(project(":agent-api"))
+    implementation(project(":common"))
     implementation(project(":semconv"))
     testImplementation(project(":core"))
     testImplementation(libs.junit.jupiter.params)

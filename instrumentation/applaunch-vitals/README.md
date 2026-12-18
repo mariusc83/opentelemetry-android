@@ -31,7 +31,7 @@ before building RUM. Suppression skips install and uninstall; discovery still oc
 
 ## Telemetry
 
-The internal, unwired reporter submits one INFO `device.app.mobile.vital` log per
+The internal `VitalsReporter.reportTtid` submits one INFO `device.app.mobile.vital` log per
 completed measurement through the host Logs API, with `app.launch.vital.name=ttid`,
 `app.launch.vital.duration_ns` as a Long, and `start.type=cold|warm`. The timestamp
 is the epoch sample at queued delivery after draw dispatch; duration uses the
@@ -39,7 +39,7 @@ monotonic sample at that delivery. This is a draw-delivery proxy, not presentati
 time. WARM includes the fallback when the first launch has no usable cold process
 timestamp (missing, in the future, or over ten seconds before Activity creation).
 
-The reporter preserves ambient span context and also works without a span or
+The reporter takes a scoped host Logs logger, preserves ambient span context and also works without a span or
 session. Synchronous host RuntimeExceptions produce a diagnostic warning without
 measurement values or exception messages; there is no retry or acknowledgement.
 Host filtering, disabled Logs, export failure or process death can yield no exported

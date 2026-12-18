@@ -1,0 +1,51 @@
+/*
+ * Copyright The OpenTelemetry Authors
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+package io.opentelemetry.android.instrumentation.applaunchvitals
+
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.verify
+import io.opentelemetry.api.common.AttributeKey
+import io.opentelemetry.api.logs.LogRecordBuilder
+import io.opentelemetry.api.logs.Logger
+import io.opentelemetry.api.logs.Severity
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
+import java.util.concurrent.TimeUnit
+
+internal class VitalsReporterTest {
+    @ParameterizedTest
+    @CsvSource("COLD, cold, 350000000", "WARM, warm, 42345679")
+    fun `reports one measurement to the logger`(
+        startType: LaunchStartType,
+        expectedStartType: String,
+        durationNs: Long,
+    ) {
+        val logger = mockk<Logger>()
+        val record = mockk<LogRecordBuilder>()
+        every { logger.logRecordBuilder() } returns record
+        every { record.setEventName(any()) } returns record
+        every { record.setSeverity(any()) } returns record
+        every { record.setTimestamp(any<Long>(), any()) } returns record
+        every { record.setAttribute(any<AttributeKey<String>>(), any<String>()) } returns record
+        every { record.setAttribute(any<AttributeKey<Long>>(), any<Long>()) } returns record
+        every { record.emit() } returns Unit
+        val timestampNs = 1_797_501_600_350_000_000L
+
+        VitalsReporter(logger).reportTtid(TtidMeasurement(durationNs, timestampNs, startType))
+
+        verify(exactly = 1) {
+            logger.logRecordBuilder()
+            record.setEventName("device.app.mobile.vital")
+            record.setSeverity(Severity.INFO)
+            record.setTimestamp(timestampNs, TimeUnit.NANOSECONDS)
+            record.setAttribute(AttributeKey.stringKey("app.launch.vital.name"), "ttid")
+            record.setAttribute(AttributeKey.longKey("app.launch.vital.duration_ns"), durationNs)
+            record.setAttribute(AttributeKey.stringKey("start.type"), expectedStartType)
+            record.emit()
+        }
+    }
+}
