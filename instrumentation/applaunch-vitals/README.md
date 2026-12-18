@@ -31,7 +31,7 @@ before building RUM. Suppression skips install and uninstall; discovery still oc
 
 ## Telemetry
 
-None yet. This module does not measure launch timing, observe drawing, or emit
+None yet. The instrumentation does not register launch callbacks or emit
 spans, logs or metrics. Existing startup and activity instrumentation is unchanged.
 
 ## Early process capture
@@ -51,4 +51,19 @@ Delivery samples `System.nanoTime()` for durations and the host epoch clock for 
 time. This is a main-thread draw proxy, not a presentation timestamp; ordering across
 windows is unspecified. The owner cancels on Activity destruction or shutdown, which
 suppresses pending delivery and queues listener removal independently of layout.
-All subscription operations run on main. Classification and telemetry remain deferred. Provider overhead and packaged consumer startup are not measured.
+All subscription operations run on main. Provider overhead and packaged consumer startup
+are not measured.
+
+An internal, unwired launch coordinator resolves a scalar `TtidMeasurement` containing
+monotonic duration, the accepted draw's epoch sample, and cold/warm classification.
+It preserves the start across routing Activities, accepts the first valid delivery,
+and expires pending launches strictly after 60 seconds. Its owner supplies the draw
+subscription adapter, main-thread expiry scheduler, clocks and synchronous sink.
+Cancellation invalidates tokens before notifying the sink. No reporter is installed.
+
+Attribution is limited by the lifecycle facts: a drawing router can win, an unrelated
+Activity can inherit an abandoned pending launch, and a stopped live Activity can
+prevent a warm launch. Rotation suppression matches only the next eligible creation's
+component; abandoned and interleaved replacements can be misidentified. Real lifecycle
+wiring, replacement ordering and export validation remain for TTID-6; event encoding
+remains for TTID-5.
