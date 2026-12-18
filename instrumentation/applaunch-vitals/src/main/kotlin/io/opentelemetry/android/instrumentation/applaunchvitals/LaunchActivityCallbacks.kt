@@ -9,7 +9,9 @@ import android.app.Activity
 import android.app.Application
 import android.os.Build
 import android.os.Bundle
+import androidx.annotation.MainThread
 
+@MainThread
 internal interface LaunchActivitySink {
     fun created(
         activity: Activity,

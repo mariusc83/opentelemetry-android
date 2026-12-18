@@ -6,6 +6,7 @@
 package io.opentelemetry.android.instrumentation.applaunchvitals
 
 import android.app.Activity
+import androidx.annotation.MainThread
 import java.util.IdentityHashMap
 
 internal enum class LaunchStartType { COLD, WARM }
@@ -16,12 +17,14 @@ internal data class TtidMeasurement(
     val startType: LaunchStartType,
 )
 
+@MainThread
 internal interface LaunchDraw {
     fun resume()
 
     fun cancel()
 }
 
+@MainThread
 internal interface LaunchExpiry {
     fun post(
         task: Runnable,
@@ -31,7 +34,8 @@ internal interface LaunchExpiry {
     fun cancel(task: Runnable)
 }
 
-// All lifecycle, timer and draw entry points are confined to main.
+// Collaborators deliver lifecycle, timer and draw callbacks on main.
+@MainThread
 internal class LaunchCoordinator(
     private val processStartTimeNs: () -> Long?,
     private val observeFirstDraw: (Activity, Any, (FirstDrawSignal) -> Unit) -> LaunchDraw,
@@ -40,15 +44,20 @@ internal class LaunchCoordinator(
     private val monotonicTimeNs: () -> Long,
     private val isEligibleActivity: (Activity) -> Boolean = { true },
 ) : LaunchActivitySink {
+    private class Candidate(
+        val token: Any,
+        val draw: LaunchDraw,
+    )
+
     private inner class Pending(
-        val start: Long,
-        val type: LaunchStartType,
+        val startNs: Long,
+        val startType: LaunchStartType,
     ) {
         // Keep each Activity's token with its observer so retired or stale callbacks cannot win.
-        val candidates = IdentityHashMap<Activity, Pair<Any, LaunchDraw>>()
+        val candidates = IdentityHashMap<Activity, Candidate>()
 
         // Rechecking pending identity makes a queued timer inert after the launch is finished.
-        val timer = Runnable { if (pending === this) schedule(this) }
+        val timer = Runnable { if (pending === this) scheduleExpiry(this) }
     }
 
     private val live = IdentityHashMap<Activity, Boolean>()
@@ -62,18 +71,19 @@ internal class LaunchCoordinator(
         createdNs: Long,
     ) {
         if (closed || live.containsKey(activity) || !isEligibleActivity(activity)) return
-        val replacing = replacement != null && replacement == activity.componentName.flattenToString()
+        val replacing = replacement?.let { it == activity.componentName.flattenToString() } == true
         replacement = null
         val wasEmpty = live.isEmpty()
         live[activity] = true
         // Keep the original start when a router disappears before drawing; the next eligible
         // Activity becomes another candidate for the same launch.
-        pending?.let { if (createdNs - it.start > LIMIT) finish(it) }
+        expirePastDeadline(createdNs)
         val existing = pending
-        val launch = existing ?: if (wasEmpty && !replacing) open(createdNs) else return
+        if (existing == null && (!wasEmpty || replacing)) return
+        val launch = existing ?: open(createdNs)
         val token = Any()
-        launch.candidates[activity] = token to observeFirstDraw(activity, token, ::draw)
-        if (existing == null) schedule(launch)
+        launch.candidates[activity] = Candidate(token, observeFirstDraw(activity, token, ::draw))
+        if (existing == null) scheduleExpiry(launch)
     }
 
     private fun open(createdNs: Long): Pending {
@@ -89,23 +99,24 @@ internal class LaunchCoordinator(
         return launch
     }
 
-    private fun schedule(launch: Pending) {
+    private fun expirePastDeadline(nowNs: Long) {
+        val launch = pending ?: return
+        if (nowNs - launch.startNs > MAX_LAUNCH_NS) finish(launch)
+    }
+
+    private fun scheduleExpiry(launch: Pending) {
         expiryScheduler.cancel(launch.timer)
-        val ageNs = monotonicTimeNs() - launch.start
-        if (ageNs > LIMIT) {
-            finish(launch)
-            return
-        }
-        // Round up and recheck when fired so the deadline remains valid through exactly 60 seconds.
-        val remainingNs = LIMIT - ageNs.coerceAtLeast(0)
-        if (!expiryScheduler.post(launch.timer, remainingNs / 1_000_000 + 1)) finish(launch)
+        val elapsedNs = (monotonicTimeNs() - launch.startNs).coerceAtLeast(0)
+        val remainingNs = MAX_LAUNCH_NS - elapsedNs
+        // Schedule the first whole millisecond strictly past the inclusive deadline.
+        if (remainingNs < 0 || !expiryScheduler.post(launch.timer, remainingNs / NANOS_PER_MILLI + 1)) finish(launch)
     }
 
     override fun resumed(activity: Activity) {
         pending
             ?.candidates
             ?.get(activity)
-            ?.second
+            ?.draw
             ?.resume()
     }
 
@@ -120,37 +131,38 @@ internal class LaunchCoordinator(
         pending
             ?.candidates
             ?.remove(activity)
-            ?.second
+            ?.draw
             ?.cancel()
     }
 
     private fun draw(signal: FirstDrawSignal) {
         val launch = pending ?: return
-        val candidate = launch.candidates.entries.firstOrNull { it.value.first === signal.token } ?: return
+        val candidate = launch.candidates.entries.firstOrNull { it.value.token === signal.token } ?: return
         // The first valid subscribed draw owns attribution, even if another Activity draws later.
-        val durationNs = signal.drawNs - launch.start
+        val durationNs = signal.drawNs - launch.startNs
         if (durationNs < 0) {
             launch.candidates
                 .remove(candidate.key)
-                ?.second
+                ?.draw
                 ?.cancel()
             return
         }
         finish(launch)
-        if (durationNs <= LIMIT) {
-            deliverMeasurement(TtidMeasurement(durationNs, signal.drawEpochNs, launch.type))
+        if (durationNs <= MAX_LAUNCH_NS) {
+            deliverMeasurement(TtidMeasurement(durationNs, signal.drawEpochNs, launch.startType))
         }
     }
 
     private fun finish(launch: Pending) {
         if (pending !== launch) return
         pending = null
-        val draws = launch.candidates.values.map { it.second }
+        val draws = launch.candidates.values.map { it.draw }
         launch.candidates.clear()
         expiryScheduler.cancel(launch.timer)
         draws.forEach { it.cancel() }
     }
 
+    // The installer must marshal off-main shutdown requests to main before calling this.
     fun shutdown() {
         closed = true
         live.clear()
@@ -159,6 +171,7 @@ internal class LaunchCoordinator(
     }
 
     private companion object {
-        const val LIMIT = 60_000_000_000L
+        const val MAX_LAUNCH_NS = 60_000_000_000L
+        const val NANOS_PER_MILLI = 1_000_000L
     }
 }
