@@ -15,43 +15,16 @@ import org.junit.jupiter.api.Test
 class LaunchCoordinatorTest {
     @Test
     fun `cold router hands start to destination and retired delivery stays inert`() {
-        val results = mutableListOf<TtidMeasurement>()
-        val deliveries = mutableListOf<(Long, Long) -> Unit>()
-        val cancelled = mutableListOf<Any>()
-        val coordinator =
-            LaunchCoordinator(
-                { 100L },
-                { _, token, deliver ->
-                    deliveries += { draw, epoch -> deliver(FirstDrawSignal(token, draw, epoch)) }
-                    object : LaunchDraw {
-                        override fun resume() {}
-
-                        override fun cancel() {
-                            cancelled += token
-                        }
-                    }
-                },
-                results::add,
-                object : LaunchExpiry {
-                    override fun post(
-                        task: Runnable,
-                        delayMs: Long,
-                    ) = true
-
-                    override fun cancel(task: Runnable) {}
-                },
-                { 200L },
-            )
-        val router = mockk<Activity>()
-        val destination = mockk<Activity>()
-        coordinator.created(router, 200)
-        coordinator.destroyed(router, false)
-        coordinator.created(destination, 300)
-        deliveries.getOrNull(1)?.invoke(500, 987654)
-        assertThat(results).containsExactly(TtidMeasurement(400, 987654, LaunchStartType.COLD))
-        assertThat(cancelled).hasSize(2)
-        deliveries.first()(450, 123456)
-        assertThat(results).hasSize(1)
+        val f = Fixture()
+        val router = f.activity("Router")
+        f.coordinator.created(router, 200)
+        f.coordinator.destroyed(router, false)
+        f.coordinator.created(f.activity("Destination"), 300)
+        f.draw(1, 500)
+        assertThat(f.results).containsExactly(TtidMeasurement(400, 987654, LaunchStartType.COLD))
+        assertThat(f.cancelled).containsExactlyElementsOf(f.tokens)
+        f.draw(0, 450, 123456)
+        assertThat(f.results).hasSize(1)
     }
 
     private class Fixture(
@@ -61,6 +34,7 @@ class LaunchCoordinatorTest {
         var now = 200L
         var reject = false
         val timers = mutableListOf<Runnable>()
+        val scheduled = mutableSetOf<Runnable>()
         val delays = mutableListOf<Long>()
         val results = mutableListOf<TtidMeasurement>()
         val tokens = mutableListOf<Any>()
@@ -95,10 +69,12 @@ class LaunchCoordinatorTest {
                     ): Boolean {
                         timers += task
                         delays += delayMs
-                        return !reject
+                        return !reject && scheduled.add(task)
                     }
 
-                    override fun cancel(task: Runnable) {}
+                    override fun cancel(task: Runnable) {
+                        scheduled.remove(task)
+                    }
                 },
                 { now },
                 filter,
@@ -114,8 +90,9 @@ class LaunchCoordinatorTest {
         fun draw(
             index: Int = tokens.lastIndex,
             at: Long = now,
+            epoch: Long = 987654,
         ) {
-            callbacks[index](FirstDrawSignal(tokens[index], at, 987654))
+            callbacks[index](FirstDrawSignal(tokens[index], at, epoch))
         }
     }
 
@@ -167,12 +144,21 @@ class LaunchCoordinatorTest {
         listOf(-1L, 0L, 60_000_000_000L, 60_000_000_001L).forEach { duration ->
             val f = Fixture()
             f.coordinator.created(f.activity(), 200)
-            f.draw(at = 100 + duration)
+            f.coordinator.created(f.activity("Next"), 250)
+            f.draw(0, 100 + duration)
             assertThat(f.results).hasSize(if (duration in 0..60_000_000_000L) 1 else 0)
-            if (duration < 0) {
-                f.coordinator.created(f.activity("Next"), 300)
-                f.draw(at = 400)
-                assertThat(f.results.single().durationNs).isEqualTo(300)
+            when {
+                duration < 0 -> {
+                    assertThat(f.cancelled).containsExactly(f.tokens[0])
+                    f.draw(1, 400)
+                    assertThat(f.results.single().durationNs).isEqualTo(300)
+                }
+
+                duration > 60_000_000_000L -> {
+                    assertThat(f.cancelled).containsExactlyInAnyOrderElementsOf(f.tokens)
+                    f.draw(1, 400)
+                    assertThat(f.results).isEmpty()
+                }
             }
         }
         val f = Fixture(Long.MAX_VALUE - 10)
@@ -203,7 +189,12 @@ class LaunchCoordinatorTest {
         timer.run()
         assertThat(f.cancelled).containsExactlyInAnyOrderElementsOf(f.tokens)
         f.coordinator.resumed(b)
+        assertThat(f.resumes).isZero()
+        val navigation = f.activity("Navigation")
+        f.coordinator.created(navigation, f.now)
+        assertThat(f.tokens).hasSize(2)
         f.coordinator.destroyed(b, false)
+        f.coordinator.destroyed(navigation, false)
         f.coordinator.created(f.activity(), f.now)
         timer.run()
         f.draw(0, f.now)
@@ -240,6 +231,7 @@ class LaunchCoordinatorTest {
         f.draw(0, 400)
         assertThat(f.results).isEmpty()
         f.onResult = {
+            assertThat(f.scheduled).isEmpty()
             f.draw(at = 450)
             assertThat(f.cancelled).hasSize(2)
         }
@@ -278,6 +270,7 @@ class LaunchCoordinatorTest {
         f.coordinator.created(f.activity(), 200)
         f.coordinator.shutdown()
         f.coordinator.shutdown()
+        assertThat(f.scheduled).isEmpty()
         f.draw(at = 300)
         f.timers.forEach { it.run() }
         assertThat(f.cancelled).containsExactlyElementsOf(f.tokens)
