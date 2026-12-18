@@ -18,8 +18,6 @@ import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
 import org.junit.jupiter.params.provider.ValueSource
 import java.util.concurrent.TimeUnit
-import java.util.logging.Handler
-import java.util.logging.Level
 import java.util.logging.Logger as JulLogger
 
 internal class VitalsReporterTest {
@@ -35,7 +33,8 @@ internal class VitalsReporterTest {
         every { logger.logRecordBuilder() } returns record
         val timestampNs = 1_797_501_600_350_000_000L
 
-        VitalsReporter(logger).reportTtid(TtidMeasurement(durationNs, timestampNs, startType))
+        val diagnosticLogger = mockk<JulLogger>()
+        VitalsReporter(logger, diagnosticLogger).reportTtid(TtidMeasurement(durationNs, timestampNs, startType))
 
         verify(exactly = 1) {
             logger.logRecordBuilder()
@@ -47,43 +46,32 @@ internal class VitalsReporterTest {
             record.setAttribute(AttributeKey.stringKey("start.type"), expectedStartType)
             record.emit()
         }
-        confirmVerified(logger, record)
+        confirmVerified(logger, record, diagnosticLogger)
     }
 
     @ParameterizedTest
     @ValueSource(booleans = [false, true])
-    fun `attempts one warning when emission fails without retrying`(handlerThrows: Boolean) {
+    fun `attempts one warning when emission fails without retrying`(diagnosticsThrows: Boolean) {
         val record = recordBuilder()
         val logger = mockk<Logger>()
         every { logger.logRecordBuilder() } returns record
         every { record.emit() } throws IllegalStateException("private detail")
 
-        val diagnostics = JulLogger.getLogger(VitalsReporter::class.java.name)
-        val handler = mockk<Handler>(relaxUnitFun = true)
-        if (handlerThrows) {
-            every { handler.publish(any()) } throws IllegalStateException("handler failure")
+        val diagnosticLogger = mockk<JulLogger>(relaxUnitFun = true)
+        if (diagnosticsThrows) {
+            every { diagnosticLogger.warning(any<String>()) } throws IllegalStateException("handler failure")
         }
-        diagnostics.addHandler(handler)
-        try {
-            val reporter = VitalsReporter(logger)
-            assertThatCode {
-                reporter.reportTtid(TtidMeasurement(350_000_000L, 123L, LaunchStartType.COLD))
-            }.doesNotThrowAnyException()
+        val reporter = VitalsReporter(logger, diagnosticLogger)
 
-            verify(exactly = 1) { record.emit() }
-            verify(exactly = 1) {
-                handler.publish(
-                    match {
-                        it.level == Level.WARNING &&
-                            it.message == "TTID reporting failed: java.lang.IllegalStateException" &&
-                            it.thrown == null
-                    },
-                )
-            }
-            confirmVerified(handler)
-        } finally {
-            diagnostics.removeHandler(handler)
+        assertThatCode {
+            reporter.reportTtid(TtidMeasurement(350_000_000L, 123L, LaunchStartType.COLD))
+        }.doesNotThrowAnyException()
+
+        verify(exactly = 1) { record.emit() }
+        verify(exactly = 1) {
+            diagnosticLogger.warning("TTID reporting failed: java.lang.IllegalStateException")
         }
+        confirmVerified(diagnosticLogger)
     }
 
     private fun recordBuilder(): LogRecordBuilder {

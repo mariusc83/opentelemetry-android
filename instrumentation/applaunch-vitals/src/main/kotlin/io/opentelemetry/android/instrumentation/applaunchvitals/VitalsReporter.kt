@@ -19,6 +19,7 @@ import java.util.logging.Logger as JulLogger
 
 internal class VitalsReporter(
     private val logger: Logger,
+    private val diagnosticLogger: JulLogger,
 ) {
     fun reportTtid(measurement: TtidMeasurement) {
         val startType =
@@ -38,7 +39,7 @@ internal class VitalsReporter(
                 .emit()
         } catch (exception: RuntimeException) {
             try {
-                diagnostics.warning("TTID reporting failed: ${exception.javaClass.name}")
+                diagnosticLogger.warning("TTID reporting failed: ${exception.javaClass.name}")
             } catch (_: RuntimeException) {
                 // A host-installed logging handler can throw while publishing the warning.
             }
@@ -46,9 +47,10 @@ internal class VitalsReporter(
     }
 
     companion object {
-        private val diagnostics = JulLogger.getLogger(VitalsReporter::class.java.name)
-
         fun create(openTelemetry: OpenTelemetry): VitalsReporter =
-            VitalsReporter(openTelemetry.logsBridge.get("io.opentelemetry.android.instrumentation.applaunchvitals"))
+            VitalsReporter(
+                logger = openTelemetry.logsBridge.get("io.opentelemetry.android.instrumentation.applaunchvitals"),
+                diagnosticLogger = JulLogger.getLogger(VitalsReporter::class.java.name),
+            )
     }
 }
