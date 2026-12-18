@@ -16,6 +16,8 @@ internal interface LaunchActivitySink {
         createdNs: Long,
     )
 
+    fun resumed(activity: Activity) {}
+
     fun destroyed(
         activity: Activity,
         changingConfigurations: Boolean,
@@ -49,7 +51,9 @@ internal class LaunchActivityCallbacks(
 
     override fun onActivityStarted(activity: Activity) {}
 
-    override fun onActivityResumed(activity: Activity) {}
+    override fun onActivityResumed(activity: Activity) {
+        sink.resumed(activity)
+    }
 
     override fun onActivityPaused(activity: Activity) {}
 
