@@ -15,157 +15,165 @@ import org.junit.jupiter.api.Test
 class LaunchCoordinatorTest {
     @Test
     fun `cold router hands start to destination and retired delivery stays inert`() {
-        val f = Fixture()
-        val router = f.activity("Router")
-        f.coordinator.created(router, 200)
-        f.coordinator.destroyed(router, false)
-        f.coordinator.created(f.activity("Destination"), 300)
-        f.draw(1, 500)
-        assertThat(f.results).containsExactly(TtidMeasurement(400, 987654, LaunchStartType.COLD))
-        assertThat(f.cancelled).containsExactlyElementsOf(f.tokens)
-        f.draw(0, 450, 123456)
-        assertThat(f.results).hasSize(1)
+        val fixture = Fixture()
+        val routerActivity = fixture.activity("Router")
+        fixture.coordinator.created(routerActivity, 200)
+        fixture.coordinator.destroyed(routerActivity, false)
+        fixture.coordinator.created(fixture.activity("Destination"), 300)
+        fixture.draw(callbackIndex = 1, drawTimeNs = 500)
+        assertThat(fixture.measurements)
+            .containsExactly(TtidMeasurement(400, 987654, LaunchStartType.COLD))
+        assertThat(fixture.cancelledTokens).containsExactlyElementsOf(fixture.drawTokens)
+        // The router's saved callback cannot replace the destination's accepted draw.
+        fixture.draw(callbackIndex = 0, drawTimeNs = 450, epochTimeNs = 123456)
+        assertThat(fixture.measurements).hasSize(1)
     }
 
     private class Fixture(
-        process: Long? = 100L,
-        filter: (Activity) -> Boolean = { true },
+        processStartNs: Long? = 100L,
+        isActivityEligible: (Activity) -> Boolean = { true },
     ) {
-        var now = 200L
-        var reject = false
-        val timers = mutableListOf<Runnable>()
-        val scheduled = mutableSetOf<Runnable>()
-        val delays = mutableListOf<Long>()
-        val results = mutableListOf<TtidMeasurement>()
-        val tokens = mutableListOf<Any>()
-        val callbacks = mutableListOf<(FirstDrawSignal) -> Unit>()
-        val cancelled = mutableListOf<Any>()
-        var resumes = 0
-        var onResult: () -> Unit = {}
+        var nowNs = 200L
+        var rejectSchedule = false
+        val expiryTasks = mutableListOf<Runnable>()
+        val scheduledExpiryTasks = mutableSetOf<Runnable>()
+        val postedDelaysMs = mutableListOf<Long>()
+        val measurements = mutableListOf<TtidMeasurement>()
+        val drawTokens = mutableListOf<Any>()
+        val drawCallbacks = mutableListOf<(FirstDrawSignal) -> Unit>()
+        val cancelledTokens = mutableListOf<Any>()
+        var resumeCount = 0
+        var onMeasurement: () -> Unit = {}
         val coordinator =
             LaunchCoordinator(
-                { process },
+                { processStartNs },
                 { _, token, callback ->
-                    tokens += token
-                    callbacks += callback
+                    drawTokens += token
+                    drawCallbacks += callback
                     object : LaunchDraw {
                         override fun resume() {
-                            resumes++
+                            resumeCount++
                         }
 
                         override fun cancel() {
-                            cancelled += token
+                            cancelledTokens += token
                         }
                     }
                 },
                 {
-                    results += it
-                    onResult()
+                    measurements += it
+                    onMeasurement()
                 },
                 object : LaunchExpiry {
                     override fun post(
                         task: Runnable,
                         delayMs: Long,
                     ): Boolean {
-                        timers += task
-                        delays += delayMs
-                        return !reject && scheduled.add(task)
+                        expiryTasks += task
+                        postedDelaysMs += delayMs
+                        return !rejectSchedule && scheduledExpiryTasks.add(task)
                     }
 
                     override fun cancel(task: Runnable) {
-                        scheduled.remove(task)
+                        scheduledExpiryTasks.remove(task)
                     }
                 },
-                { now },
-                filter,
+                { nowNs },
+                isActivityEligible,
             )
 
-        fun activity(component: String = "Main"): Activity =
+        fun activity(componentClassName: String = "Main"): Activity =
             mockk {
                 val name = mockk<ComponentName>()
-                every { name.flattenToString() } returns "test/$component"
+                every { name.flattenToString() } returns "test/$componentClassName"
                 every { componentName } returns name
             }
 
         fun draw(
-            index: Int = tokens.lastIndex,
-            at: Long = now,
-            epoch: Long = 987654,
+            callbackIndex: Int = drawTokens.lastIndex,
+            drawTimeNs: Long = nowNs,
+            epochTimeNs: Long = 987654,
         ) {
-            callbacks[index](FirstDrawSignal(tokens[index], at, epoch))
+            drawCallbacks[callbackIndex](
+                FirstDrawSignal(drawTokens[callbackIndex], drawTimeNs, epochTimeNs),
+            )
         }
     }
 
     @Test
     fun `process eligibility boundaries and independent relaunch`() {
-        listOf(0L, 10_000_000_000L, 10_000_000_001L, -1L, null).forEach { age ->
-            val f = Fixture(if (age == null) null else 100L)
-            val created = if (age == null) 200L else 100L + age
-            f.now = created
-            val a = f.activity()
-            f.coordinator.created(a, created)
-            f.draw(at = created + 5)
-            val cold = age != null && age in 0..10_000_000_000L
-            assertThat(f.results).containsExactly(
+        listOf(0L, 10_000_000_000L, 10_000_000_001L, -1L, null).forEach { processAgeNs ->
+            val fixture = Fixture(if (processAgeNs == null) null else 100L)
+            val createdNs = if (processAgeNs == null) 200L else 100L + processAgeNs
+            fixture.nowNs = createdNs
+            val firstActivity = fixture.activity()
+            fixture.coordinator.created(firstActivity, createdNs)
+            fixture.draw(drawTimeNs = createdNs + 5)
+            val isColdLaunch = processAgeNs != null && processAgeNs in 0..10_000_000_000L
+            assertThat(fixture.measurements).containsExactly(
                 TtidMeasurement(
-                    if (cold) age!! + 5 else 5,
+                    if (isColdLaunch) processAgeNs!! + 5 else 5,
                     987654,
-                    if (cold) LaunchStartType.COLD else LaunchStartType.WARM,
+                    if (isColdLaunch) LaunchStartType.COLD else LaunchStartType.WARM,
                 ),
             )
-            f.coordinator.destroyed(a, false)
-            f.coordinator.created(f.activity(), created + 10)
-            f.draw(at = created + 15)
-            assertThat(f.results.last()).isEqualTo(TtidMeasurement(5, 987654, LaunchStartType.WARM))
+            fixture.coordinator.destroyed(firstActivity, false)
+            fixture.coordinator.created(fixture.activity(), createdNs + 10)
+            fixture.draw(drawTimeNs = createdNs + 15)
+            assertThat(fixture.measurements.last())
+                .isEqualTo(TtidMeasurement(5, 987654, LaunchStartType.WARM))
         }
         val excluded = mockk<Activity>()
-        val f = Fixture(filter = { it !== excluded })
-        f.coordinator.created(excluded, 150)
-        f.coordinator.created(f.activity(), 200)
-        f.draw(at = 300)
-        assertThat(f.results.single().startType).isEqualTo(LaunchStartType.COLD)
+        val fixture = Fixture(isActivityEligible = { it !== excluded })
+        fixture.coordinator.created(excluded, 150)
+        fixture.coordinator.created(fixture.activity(), 200)
+        fixture.draw(drawTimeNs = 300)
+        assertThat(fixture.measurements.single().startType).isEqualTo(LaunchStartType.COLD)
     }
 
     @Test
     fun `overlapping candidates resolve with the first valid delivery`() {
-        listOf(0, 1).forEach { winner ->
-            val f = Fixture()
-            f.coordinator.created(f.activity(), 200)
-            f.coordinator.created(f.activity("Destination"), 300)
-            f.draw(winner, 500)
-            f.draw(1 - winner, 400)
-            assertThat(f.results).containsExactly(TtidMeasurement(400, 987654, LaunchStartType.COLD))
-            assertThat(f.cancelled).containsExactlyInAnyOrderElementsOf(f.tokens)
+        listOf(0, 1).forEach { winningCallbackIndex ->
+            val fixture = Fixture()
+            fixture.coordinator.created(fixture.activity(), 200)
+            fixture.coordinator.created(fixture.activity("Destination"), 300)
+            fixture.draw(callbackIndex = winningCallbackIndex, drawTimeNs = 500)
+            fixture.draw(callbackIndex = 1 - winningCallbackIndex, drawTimeNs = 400)
+            assertThat(fixture.measurements)
+                .containsExactly(TtidMeasurement(400, 987654, LaunchStartType.COLD))
+            assertThat(fixture.cancelledTokens)
+                .containsExactlyInAnyOrderElementsOf(fixture.drawTokens)
         }
     }
 
     @Test
     fun `draw bounds and signed wrap`() {
-        listOf(-1L, 0L, 60_000_000_000L, 60_000_000_001L).forEach { duration ->
-            val f = Fixture()
-            f.coordinator.created(f.activity(), 200)
-            f.coordinator.created(f.activity("Next"), 250)
-            f.draw(0, 100 + duration)
-            assertThat(f.results).hasSize(if (duration in 0..60_000_000_000L) 1 else 0)
+        listOf(-1L, 0L, 60_000_000_000L, 60_000_000_001L).forEach { durationNs ->
+            val fixture = Fixture()
+            fixture.coordinator.created(fixture.activity(), 200)
+            fixture.coordinator.created(fixture.activity("Next"), 250)
+            fixture.draw(callbackIndex = 0, drawTimeNs = 100 + durationNs)
+            assertThat(fixture.measurements).hasSize(if (durationNs in 0..60_000_000_000L) 1 else 0)
             when {
-                duration < 0 -> {
-                    assertThat(f.cancelled).containsExactly(f.tokens[0])
-                    f.draw(1, 400)
-                    assertThat(f.results.single().durationNs).isEqualTo(300)
+                durationNs < 0 -> {
+                    assertThat(fixture.cancelledTokens).containsExactly(fixture.drawTokens[0])
+                    fixture.draw(callbackIndex = 1, drawTimeNs = 400)
+                    assertThat(fixture.measurements.single().durationNs).isEqualTo(300)
                 }
 
-                duration > 60_000_000_000L -> {
-                    assertThat(f.cancelled).containsExactlyInAnyOrderElementsOf(f.tokens)
-                    f.draw(1, 400)
-                    assertThat(f.results).isEmpty()
+                durationNs > 60_000_000_000L -> {
+                    assertThat(fixture.cancelledTokens)
+                        .containsExactlyInAnyOrderElementsOf(fixture.drawTokens)
+                    fixture.draw(callbackIndex = 1, drawTimeNs = 400)
+                    assertThat(fixture.measurements).isEmpty()
                 }
             }
         }
         val f = Fixture(Long.MAX_VALUE - 10)
-        f.now = Long.MAX_VALUE - 5
-        f.coordinator.created(f.activity(), f.now)
-        f.draw(at = Long.MIN_VALUE + 9)
-        assertThat(f.results.single().durationNs).isEqualTo(20)
+        f.nowNs = Long.MAX_VALUE - 5
+        f.coordinator.created(f.activity(), f.nowNs)
+        f.draw(drawTimeNs = Long.MIN_VALUE + 9)
+        assertThat(f.measurements.single().durationNs).isEqualTo(20)
     }
 
     @Test
@@ -173,45 +181,47 @@ class LaunchCoordinatorTest {
         val f = Fixture()
         val a = f.activity()
         f.coordinator.created(a, 200)
-        val timer = f.timers.single()
-        f.now = 1_000_000_100
+        val timer = f.expiryTasks.single()
+        f.nowNs = 1_000_000_100
+        // An early timer wakeup reschedules against the original start, preserving its deadline.
         timer.run()
-        assertThat(f.delays.last()).isEqualTo(59001)
+        assertThat(f.postedDelaysMs.last()).isEqualTo(59001)
         f.coordinator.destroyed(a, false)
-        f.now = 59_000_000_100
+        f.nowNs = 59_000_000_100
         val b = f.activity("Destination")
-        f.coordinator.created(b, f.now)
-        assertThat(f.timers).hasSize(2)
-        f.now = 60_000_000_100
+        f.coordinator.created(b, f.nowNs)
+        assertThat(f.expiryTasks).hasSize(2)
+        f.nowNs = 60_000_000_100
         timer.run()
-        assertThat(f.delays.last()).isEqualTo(1)
-        f.now++
+        // The exact deadline is still valid; the next wakeup retires the launch after it.
+        assertThat(f.postedDelaysMs.last()).isEqualTo(1)
+        f.nowNs++
         timer.run()
-        assertThat(f.cancelled).containsExactlyInAnyOrderElementsOf(f.tokens)
+        assertThat(f.cancelledTokens).containsExactlyInAnyOrderElementsOf(f.drawTokens)
         f.coordinator.resumed(b)
-        assertThat(f.resumes).isZero()
+        assertThat(f.resumeCount).isZero()
         val navigation = f.activity("Navigation")
-        f.coordinator.created(navigation, f.now)
-        assertThat(f.tokens).hasSize(2)
+        f.coordinator.created(navigation, f.nowNs)
+        assertThat(f.drawTokens).hasSize(2)
         f.coordinator.destroyed(b, false)
         f.coordinator.destroyed(navigation, false)
-        f.coordinator.created(f.activity(), f.now)
+        f.coordinator.created(f.activity(), f.nowNs)
         timer.run()
-        f.draw(0, f.now)
-        assertThat(f.results).isEmpty()
-        f.draw(at = f.now + 1)
-        assertThat(f.results.single().startType).isEqualTo(LaunchStartType.WARM)
+        f.draw(callbackIndex = 0, drawTimeNs = f.nowNs)
+        assertThat(f.measurements).isEmpty()
+        f.draw(drawTimeNs = f.nowNs + 1)
+        assertThat(f.measurements.single().startType).isEqualTo(LaunchStartType.WARM)
         listOf(false, true).forEach { reschedule ->
             val r = Fixture()
-            r.reject = !reschedule
+            r.rejectSchedule = !reschedule
             r.coordinator.created(r.activity(), 200)
             if (reschedule) {
-                r.reject = true
-                r.timers.single().run()
+                r.rejectSchedule = true
+                r.expiryTasks.single().run()
             }
-            assertThat(r.cancelled).containsExactlyElementsOf(r.tokens)
-            r.draw(at = 300)
-            assertThat(r.results).isEmpty()
+            assertThat(r.cancelledTokens).containsExactlyElementsOf(r.drawTokens)
+            r.draw(drawTimeNs = 300)
+            assertThat(r.measurements).isEmpty()
         }
     }
 
@@ -223,44 +233,44 @@ class LaunchCoordinatorTest {
         f.coordinator.created(a, 201)
         f.coordinator.resumed(a)
         f.coordinator.resumed(a)
-        assertThat(f.resumes).isEqualTo(2)
+        assertThat(f.resumeCount).isEqualTo(2)
         f.coordinator.destroyed(a, true)
         f.coordinator.destroyed(a, true)
         val b = f.activity()
         f.coordinator.created(b, 300)
-        f.draw(0, 400)
-        assertThat(f.results).isEmpty()
-        f.onResult = {
-            assertThat(f.scheduled).isEmpty()
-            f.draw(at = 450)
-            assertThat(f.cancelled).hasSize(2)
+        f.draw(callbackIndex = 0, drawTimeNs = 400)
+        assertThat(f.measurements).isEmpty()
+        f.onMeasurement = {
+            assertThat(f.scheduledExpiryTasks).isEmpty()
+            f.draw(drawTimeNs = 450)
+            assertThat(f.cancelledTokens).hasSize(2)
         }
-        f.draw(at = 500)
+        f.draw(drawTimeNs = 500)
         f.coordinator.resumed(b)
         f.coordinator.created(f.activity("Navigation"), 600)
-        assertThat(f.tokens).hasSize(2)
-        assertThat(f.results).hasSize(1)
+        assertThat(f.drawTokens).hasSize(2)
+        assertThat(f.measurements).hasSize(1)
         f.coordinator.shutdown()
         f.coordinator.shutdown()
-        f.timers.forEach { it.run() }
-        f.draw(at = 600)
+        f.expiryTasks.forEach { it.run() }
+        f.draw(drawTimeNs = 600)
         f.coordinator.created(f.activity(), 700)
-        assertThat(f.results).hasSize(1)
+        assertThat(f.measurements).hasSize(1)
         listOf(false, true).forEach { interleaved ->
             val r = Fixture()
             val original = r.activity()
             r.coordinator.created(original, 200)
-            r.draw(at = 300)
+            r.draw(drawTimeNs = 300)
             r.coordinator.destroyed(original, true)
             val replacement = r.activity(if (interleaved) "Other" else "Main")
             r.coordinator.created(replacement, 400)
-            assertThat(r.tokens).hasSize(if (interleaved) 2 else 1)
-            if (interleaved) r.draw(at = 450)
+            assertThat(r.drawTokens).hasSize(if (interleaved) 2 else 1)
+            if (interleaved) r.draw(drawTimeNs = 450)
             r.coordinator.destroyed(replacement, false)
             r.coordinator.created(r.activity(), 500)
-            assertThat(r.tokens).hasSize(if (interleaved) 3 else 2)
-            r.draw(at = 550)
-            assertThat(r.results.last()).isEqualTo(TtidMeasurement(50, 987654, LaunchStartType.WARM))
+            assertThat(r.drawTokens).hasSize(if (interleaved) 3 else 2)
+            r.draw(drawTimeNs = 550)
+            assertThat(r.measurements.last()).isEqualTo(TtidMeasurement(50, 987654, LaunchStartType.WARM))
         }
     }
 
@@ -270,18 +280,18 @@ class LaunchCoordinatorTest {
         f.coordinator.created(f.activity(), 200)
         f.coordinator.shutdown()
         f.coordinator.shutdown()
-        assertThat(f.scheduled).isEmpty()
-        f.draw(at = 300)
-        f.timers.forEach { it.run() }
-        assertThat(f.cancelled).containsExactlyElementsOf(f.tokens)
-        assertThat(f.results).isEmpty()
+        assertThat(f.scheduledExpiryTasks).isEmpty()
+        f.draw(drawTimeNs = 300)
+        f.expiryTasks.forEach { it.run() }
+        assertThat(f.cancelledTokens).containsExactlyElementsOf(f.drawTokens)
+        assertThat(f.measurements).isEmpty()
         val r = Fixture()
         r.coordinator.created(r.activity(), 200)
-        r.now = 60_000_000_101
-        r.coordinator.created(r.activity("Navigation"), r.now)
-        r.draw(at = r.now)
-        assertThat(r.tokens).hasSize(1)
-        assertThat(r.cancelled).containsExactlyElementsOf(r.tokens)
-        assertThat(r.results).isEmpty()
+        r.nowNs = 60_000_000_101
+        r.coordinator.created(r.activity("Navigation"), r.nowNs)
+        r.draw(drawTimeNs = r.nowNs)
+        assertThat(r.drawTokens).hasSize(1)
+        assertThat(r.cancelledTokens).containsExactlyElementsOf(r.drawTokens)
+        assertThat(r.measurements).isEmpty()
     }
 }
