@@ -2,9 +2,9 @@
 
 Status: development
 
-This optional module provides the app-launch vitals instrumentation lifecycle shell.
+This optional module measures app-launch time to initial display (TTID).
 It is discovered automatically when its artifact is present and is not bundled with
-the Android Agent. Install and uninstall currently own no resources or callbacks.
+the Android Agent. Initialize the host in Application.onCreate before Activity creation.
 
 ## Installation
 
@@ -44,7 +44,7 @@ session. Synchronous host RuntimeExceptions produce a `java.util.logging` warnin
 without measurement values or exception messages; there is no retry or acknowledgement.
 Host filtering, disabled Logs, export failure or process death can yield no exported
 record. Check host Logs configuration and processor/exporter diagnostics; recovery
-applies to future observations. Lifecycle reporting is not wired until TTID-6.
+applies to future observations. Installed launches use the host Logs configuration.
 Existing startup and activity instrumentation is unchanged.
 
 ## Early process capture
@@ -56,8 +56,7 @@ API 24+ when plausible, otherwise provider-entry time. The value is unavailable
 before publication or when the provider is removed, disabled, or absent from the
 Activity process. No ordering relative to other providers is assumed.
 
-An internal Activity adapter forwards creation, resume readiness and destruction facts
-but is not yet registered by the instrumentation. A caller-owned first-draw subscription
+One registered Activity adapter forwards creation, resume readiness and destruction facts. A caller-owned first-draw subscription
 waits for decor and attachment, rechecks at resume (with one bounded asynchronous
 front-of-queue probe if decor is absent), and reports once after draw dispatch returns.
 Delivery samples `System.nanoTime()` for durations and the host epoch clock for event
@@ -67,15 +66,29 @@ suppresses pending delivery and queues listener removal independently of layout.
 All subscription operations run on main. Provider overhead and packaged consumer startup
 are not measured.
 
-An internal, unwired launch coordinator resolves a scalar `TtidMeasurement` containing
+An internal launch coordinator resolves a scalar `TtidMeasurement` containing
 monotonic duration, the accepted draw's epoch sample, and cold/warm classification.
 It preserves the start across routing Activities, accepts the first valid delivery,
 and expires pending launches strictly after 60 seconds. Its owner supplies the draw
 subscription adapter, main-thread expiry scheduler, clocks and synchronous sink.
-Cancellation invalidates tokens before notifying the sink. No reporter is installed.
+Cancellation invalidates tokens before notifying the installed reporter.
 
 Attribution is limited by the lifecycle facts: a drawing router can win, an unrelated
 Activity can inherit an abandoned pending launch, and a stopped live Activity can
 prevent a warm launch. Rotation suppression matches only the next eligible creation's
-component; abandoned and interleaved replacements can be misidentified. Real lifecycle
-wiring, replacement ordering and export validation remain for TTID-6.
+component; abandoned and interleaved replacements can be misidentified. Installed lifecycle
+replacement ordering and export validation require the remaining TTID-6 consumer checks.
+
+
+## Shutdown
+
+One installation/uninstallation per host and sequential fresh hosts are supported.
+Registration is synchronous, including off-main initialization; earlier Activities are
+not replayed. A missing Application warns and skips installation. Uninstall closes
+callback/emission admission and unregisters before cleanup. Main-thread shutdown cancels
+pending launches directly; off-main shutdown posts cleanup without waiting. Drain main
+and later listener-removal turns before assuming physical observer retirement. A rejected
+cleanup post warns once: admission stays closed but physical cleanup is not guaranteed.
+An emission admitted before close may enter the reporter after SDK shutdown and be lost.
+There is no blocking export acknowledgement or retry. Suppression skips callbacks but
+leaves provider capture; removing the dependency and restarting also removes the provider.
