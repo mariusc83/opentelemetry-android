@@ -104,8 +104,8 @@ would require an additional lifecycle fact, whose reliability would need evidenc
 
 Dropped measurements produce no app-facing error. The sink is a prompt, non-throwing
 handoff contract. A completed launch is never retried, including if a future sink
-fails; TTID-5 owns containment at the reporter boundary. Main-thread shutdown finishes
-after cancellation has run. Process death discards all pending state. There is no
+fails; TTID-5 owns containment at the reporter boundary. Main-thread shutdown finishes after invalidating tokens and requesting cancellation.
+The observer may remove the listener on a subsequent main-queue turn. Process death discards all pending state. There is no
 persistence or migration. For a missing measurement in later integration, reproduce
 the signal sequence and check eligibility, creation timing, candidate cancellation and
 whether the accepted draw would exceed the limit. Use the existing gated-window test
@@ -125,8 +125,7 @@ if the lifecycle trace reaches resume without a draw signal.
   resume span and a synchronous decor lookup cannot supply the needed draw boundary.
 - The shared design sets the classification and duration limits and the three-field
   handoff. This proposal supplies policy for overlapping draws, expiry cleanup and
-  rotation where that design leaves details open. No TTID-4 prototype failure or
-  separate research finding has been supplied at this point.
+  rotation where that design leaves details open. The research review confirmed the attribution limits below.
 
 **Resource estimate.** One pending launch, one delayed callback, one live identity per
 eligible Activity, and at most one draw subscription per candidate. Cancellation work
@@ -135,6 +134,26 @@ polling, blocking I/O or new dependency is planned. Counts in the fake-signal te
 verify bounded scheduling and release. A separate benchmark is unnecessary for this
 unwired increment. If real wiring exposes persistent subscriptions or unusual overlap,
 measure live observers and main-queue work during that scenario in TTID-6.
+
+## Research decisions
+
+- Keep first-valid delivery. A router that draws first can win. If a router
+  disappears without drawing, the next eligible Activity can inherit the pending
+  start even if it is unrelated. A stopped eligible instance can prevent a new
+  warm launch while it remains live. The adapter supplies no destination or
+  foreground identity. Cold and warm describe this detector's classification.
+  [Android startup behavior](https://developer.android.com/topic/performance/issues/launch-time)
+- Keep the one-creation rotation heuristic for PR 4, subject to approval. Add
+  coverage for an interleaved Activity consuming the marker and an abandoned
+  replacement suppressing a later same-component launch once. Validate real
+  replacement ordering in TTID-6.
+  [Android configuration changes](https://developer.android.com/guide/topics/resources/runtime-changes)
+- Adopt immediate invalidation and cancellation requests with deferred physical
+  listener removal. Cancelled callbacks cannot deliver. The timer guarantees
+  cleanup when main can run, and its delay can stretch during deep sleep. Queue
+  scans also contribute to cancellation cost.
+  [Android Handler](https://developer.android.com/reference/android/os/Handler)
+  [Android draw listener removal](https://developer.android.com/reference/android/view/ViewTreeObserver#removeOnDrawListener(android.view.ViewTreeObserver.OnDrawListener))
 
 ## Implementation and local acceptance
 
@@ -153,11 +172,11 @@ measure live observers and main-queue work during that scenario in TTID-6.
 
 | ID | Observable requirement and local evidence |
 | --- | --- |
-| AC1 | The first fake-signal test records exactly `TtidMeasurement(destinationDrawNs - processStartNs, destinationDrawEpochNs, COLD)`. Use distinct process, router-create, destination-create, destination-draw and epoch values. Assert the router subscription was cancelled and its saved callback has no effect after completion. Add the overlap ordering where the destination draws before router destruction and the losing live subscription is cancelled. |
+| AC1 | The first fake-signal test records exactly `TtidMeasurement(destinationDrawNs - processStartNs, destinationDrawEpochNs, COLD)`. Use distinct process, router-create, destination-create, destination-draw and epoch values. Assert the router subscription was cancelled and its saved callback has no effect after completion. Add the overlap ordering in both directions before router destruction and verify cancellation of the losing subscription. Exercise an abandoned router followed by an eligible Activity and verify the pending start is reused within the deadline. |
 | AC2 | Table-drive first eligible creation at ages `0`, `10s`, `10s + 1ns`, `-1ns` and with no process estimate. Assert exact start arithmetic and type. Include a filtered creation before the eligible one, and an independent warm relaunch after all tracked Activities are destroyed, still within ten seconds of process start. |
-| AC3 | For matching draws, verify `-1ns`, `0`, `60s` and `60s + 1ns` relative to the selected start, using a distinct epoch value. Include nearby readings across signed `Long` wrap. Check that forwarding near expiry does not reset the deadline. Fire expiry at the boundary and after it, verify cancellation even with no draw, and observe a subsequent warm launch. A stale draw and stale expiry callback must leave that new pending launch intact. Check timer rejection leaves neither a pending launch nor a live subscription. |
-| AC4 | Destroy with configuration change before draw and complete the same pending launch through its replacement. Rotate after completion and observe no new launch. Resume a live Activity repeatedly and verify it only advances an existing subscription, with no new launch after completion or expiry. While a live Activity remains after completion, ordinary navigation cannot create another measurement. |
-| AC5 | Replay a retired token while its successor is pending, then duplicate the winning draw. Assert zero results before the winning delivery and one afterward. Replay draw and timer callbacks after idempotent shutdown. Verify cancellation and cleared state before sink notification by having the recording sink synchronously replay the winning token. |
+| AC3 | For matching draws, verify `-1ns`, `0`, `60s` and `60s + 1ns` relative to the selected start, using a distinct epoch value. Include nearby readings across signed `Long` wrap. Check that forwarding near expiry does not reset the deadline. Fire expiry at the boundary and after it, verify cancellation even with no draw, and observe a subsequent warm launch. A stale draw and stale expiry callback must leave that new pending launch intact. Exercise an early wake and verify the remaining delay. Check that rejection of either initial scheduling or rescheduling clears pending state and requests cancellation. |
+| AC4 | Destroy with configuration change before draw and complete the same pending launch through its replacement. Rotate directly after completion and observe no new launch. Exercise an intervening different component, which consumes the marker, and an abandoned replacement, which suppresses a later same-component creation once. Resume a live Activity repeatedly and verify it only advances an existing subscription, with no new launch after completion or expiry. While a live Activity remains after completion, ordinary navigation cannot create another measurement. |
+| AC5 | Replay a retired token while its successor is pending, then duplicate the winning draw. Assert zero results before the winning delivery and one afterward. Replay draw and timer callbacks after idempotent shutdown. Verify cancellation requests and cleared state before sink notification by having the recording sink synchronously replay the winning token. |
 | AC6 | Run the focused and module tests, repository formatting and `apiCheck`/`check`. Inspect the candidate diff for the empty public API baseline and absence of SPI registration changes, new dependencies, default-agent wiring and telemetry. The module README describes the internal handoff. |
 
 Run with JDK 21+ and the repository Android SDK. Record results against the implementation
@@ -173,12 +192,14 @@ observer coverage. Device routing, SPI shutdown and live export checks belong to
 
 ## Approval and review
 
-Before implementation, approve size M, AC1–AC6 and the proposed scope. Confirm the
+Before implementation, approve size M, AC1–AC6 and the proposed scope, including the attribution and rotation limits. Confirm the
 default Activity predicate, the empty-live-set rule for new warm launches, first-valid
 delivery across overlapping candidates, the same-component rotation heuristic and the
 active expiry policy with inclusive limits. Confirm that TTID-5 can consume the three
-measurement fields directly. Revisit scope if the implementation approaches the
-repository's roughly 500-line PR limit.
+measurement fields directly. The design plus the estimated 280–430 implementation and test lines could exceed
+the repository's roughly 500-line PR limit. Check the combined diff early. If needed,
+bring back a smaller design artifact or a split for approval while keeping coverage
+of distinct failure paths.
 
 Propose Tier 3 for the launch state and lifecycle policy, with two approvals and at
 least one day after the last significant update. Require fresh independent Android
