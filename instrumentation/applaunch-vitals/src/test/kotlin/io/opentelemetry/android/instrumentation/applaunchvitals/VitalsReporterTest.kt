@@ -5,13 +5,19 @@
 
 package io.opentelemetry.android.instrumentation.applaunchvitals
 
+import android.util.Log
+import io.mockk.confirmVerified
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkStatic
 import io.mockk.verify
+import io.opentelemetry.android.common.RumConstants.OTEL_RUM_LOG_TAG
 import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.api.logs.LogRecordBuilder
 import io.opentelemetry.api.logs.Logger
 import io.opentelemetry.api.logs.Severity
+import org.assertj.core.api.Assertions.assertThatCode
+import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
 import java.util.concurrent.TimeUnit
@@ -25,14 +31,8 @@ internal class VitalsReporterTest {
         durationNs: Long,
     ) {
         val logger = mockk<Logger>()
-        val record = mockk<LogRecordBuilder>()
+        val record = recordBuilder()
         every { logger.logRecordBuilder() } returns record
-        every { record.setEventName(any()) } returns record
-        every { record.setSeverity(any()) } returns record
-        every { record.setTimestamp(any<Long>(), any()) } returns record
-        every { record.setAttribute(any<AttributeKey<String>>(), any<String>()) } returns record
-        every { record.setAttribute(any<AttributeKey<Long>>(), any<Long>()) } returns record
-        every { record.emit() } returns Unit
         val timestampNs = 1_797_501_600_350_000_000L
 
         VitalsReporter(logger).reportTtid(TtidMeasurement(durationNs, timestampNs, startType))
@@ -47,5 +47,39 @@ internal class VitalsReporterTest {
             record.setAttribute(AttributeKey.stringKey("start.type"), expectedStartType)
             record.emit()
         }
+        confirmVerified(logger, record)
+    }
+
+    @Test
+    fun `warns once when emission fails without retrying`() {
+        val record = recordBuilder()
+        val logger = mockk<Logger>()
+        every { logger.logRecordBuilder() } returns record
+        every { record.emit() } throws IllegalStateException("private detail")
+
+        mockkStatic(Log::class) {
+            every { Log.w(any(), any<String>()) } returns 0
+
+            val reporter = VitalsReporter(logger)
+            assertThatCode {
+                reporter.reportTtid(TtidMeasurement(350_000_000L, 123L, LaunchStartType.COLD))
+            }.doesNotThrowAnyException()
+
+            verify(exactly = 1) { record.emit() }
+            verify(exactly = 1) {
+                Log.w(OTEL_RUM_LOG_TAG, "TTID reporting failed: java.lang.IllegalStateException")
+            }
+        }
+    }
+
+    private fun recordBuilder(): LogRecordBuilder {
+        val record = mockk<LogRecordBuilder>()
+        every { record.setEventName(any()) } returns record
+        every { record.setSeverity(any()) } returns record
+        every { record.setTimestamp(any<Long>(), any()) } returns record
+        every { record.setAttribute(any<AttributeKey<String>>(), any<String>()) } returns record
+        every { record.setAttribute(any<AttributeKey<Long>>(), any<Long>()) } returns record
+        every { record.emit() } returns Unit
+        return record
     }
 }
