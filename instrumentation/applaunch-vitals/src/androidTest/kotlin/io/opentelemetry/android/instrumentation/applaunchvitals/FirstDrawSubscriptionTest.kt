@@ -32,58 +32,90 @@ import java.util.concurrent.TimeUnit
 @RunWith(AndroidJUnit4::class)
 class FirstDrawSubscriptionTest {
     @Test
-    fun delayedWindowDeliversOnlyAfterPermittedDraw() = exerciseDraw("deliver")
-
-    @Test
-    fun cancellationDuringDrawSuppressesDelivery() = exerciseDraw("cancel")
-
-    @Test
-    fun destructionBeforeDrawSuppressesDelivery() = exerciseDraw("destroy")
-
-    private fun exerciseDraw(mode: String) {
+    fun delayedWindowDeliversOnlyAfterPermittedDraw() {
         withActivity { activity ->
-            prepareSubscription(activity, mode)
+            prepareGatedWindow(activity)
             activity.vetoed.awaitMilestone("attached window reaches the closed pre-draw gate")
             instrumentation.runOnMainSync {
                 assertTrue(activity.window.peekDecorView().isAttachedToWindow)
                 assertTrue(activity.signals.isEmpty())
-                if (mode == "destroy") {
-                    activity.finish()
-                    return@runOnMainSync
-                }
                 // Reattach while still gated, exercising retirement of the original observer.
-                if (mode == "deliver") {
-                    activity.windowManager.removeViewImmediate(activity.window.decorView)
-                    activity.attachWindow()
-                }
+                activity.windowManager.removeViewImmediate(activity.window.decorView)
+                activity.attachWindow()
                 activity.allowDraw = true
                 activity.window.peekDecorView().invalidate()
             }
-            if (mode == "destroy") {
-                activity.destroyed.awaitMilestone("Activity destruction completes")
-            } else {
-                activity.drawn.awaitMilestone("fixture view draws after opening the gate")
+            activity.drawn.awaitMilestone("fixture view draws after opening the gate")
+            activity.delivered.awaitMilestone("first draw delivers the subscribed signal")
+            activity.sentinel.awaitMilestone("ordinary sentinel runs")
+            instrumentation.runOnMainSync {
+                assertEquals(1, activity.signals.size)
+                assertSame(activity.token, activity.signals.single().token)
+                assertEquals(123L, activity.signals.single().drawEpochNs)
+                assertEquals(-456L, activity.signals.single().drawNs)
+                activity.assertOrder("draw:1", "sentinel-post", "enqueue:1", "view", "nano", "epoch", "sink", "sentinel")
+                activity.fixtureView.invalidate()
             }
-            if (mode != "deliver") {
-                instrumentation.waitForIdleSync()
-                instrumentation.runOnMainSync {
-                    assertTrue(activity.signals.isEmpty())
-                    assertEquals(0, activity.clockReads)
-                    assertEquals(0, activity.nanoReads)
-                    activity.assertRetired()
-                    if (mode == "cancel") {
-                        assertTrue("cancellation assertion reached; trace=${activity.events}", activity.cancellationReached)
-                    }
-                }
-                return
+            activity.redrawn.awaitMilestone("another frame draws")
+            instrumentation.waitForIdleSync()
+            instrumentation.runOnMainSync {
+                assertEquals(1, activity.signals.size)
+                assertEquals(1, activity.clockReads)
+                assertEquals(1, activity.nanoReads)
+                activity.assertRetired()
             }
-            assertDeliveryAndRedraw(activity)
         }
     }
 
-    private fun prepareSubscription(
+    @Test
+    fun cancellationDuringDrawSuppressesDelivery() {
+        withActivity { activity ->
+            prepareGatedWindow(activity, cancelInDraw = true)
+            activity.vetoed.awaitMilestone("attached window reaches the closed pre-draw gate")
+            instrumentation.runOnMainSync {
+                assertTrue(activity.window.peekDecorView().isAttachedToWindow)
+                assertTrue(activity.signals.isEmpty())
+                activity.allowDraw = true
+                activity.window.peekDecorView().invalidate()
+            }
+            activity.drawn.awaitMilestone("fixture view draws after opening the gate")
+            instrumentation.waitForIdleSync()
+            instrumentation.runOnMainSync {
+                assertTrue(activity.signals.isEmpty())
+                assertEquals(0, activity.clockReads)
+                assertEquals(0, activity.nanoReads)
+                assertTrue(activity.cancellationObservedEnqueue)
+                assertEquals(1, activity.pendingAtCancellation)
+                assertTrue(activity.cancellationReached)
+                activity.assertRetired()
+            }
+        }
+    }
+
+    @Test
+    fun destructionBeforeDrawSuppressesDelivery() {
+        withActivity { activity ->
+            prepareGatedWindow(activity)
+            activity.vetoed.awaitMilestone("attached window reaches the closed pre-draw gate")
+            instrumentation.runOnMainSync {
+                assertTrue(activity.window.peekDecorView().isAttachedToWindow)
+                assertTrue(activity.signals.isEmpty())
+                activity.finish()
+            }
+            activity.destroyed.awaitMilestone("Activity destruction completes")
+            instrumentation.waitForIdleSync()
+            instrumentation.runOnMainSync {
+                assertTrue(activity.signals.isEmpty())
+                assertEquals(0, activity.clockReads)
+                assertEquals(0, activity.nanoReads)
+                activity.assertRetired()
+            }
+        }
+    }
+
+    private fun prepareGatedWindow(
         activity: GatedDrawActivity,
-        mode: String,
+        cancelInDraw: Boolean = false,
     ) {
         instrumentation.runOnMainSync {
             activity.prepareWindow()
@@ -92,28 +124,7 @@ class FirstDrawSubscriptionTest {
             activity.subscribe()
             activity.subscription.onResumed()
             activity.attachWindow()
-            activity.cancelInDraw = mode == "cancel"
-        }
-    }
-
-    private fun assertDeliveryAndRedraw(activity: GatedDrawActivity) {
-        activity.delivered.awaitMilestone("first draw delivers the subscribed signal")
-        activity.sentinel.awaitMilestone("ordinary sentinel runs")
-        instrumentation.runOnMainSync {
-            assertEquals(1, activity.signals.size)
-            assertSame(activity.token, activity.signals.single().token)
-            assertEquals(123L, activity.signals.single().drawEpochNs)
-            assertEquals(-456L, activity.signals.single().drawNs)
-            activity.assertOrder("draw:1", "sentinel-post", "enqueue:1", "view", "nano", "epoch", "sink", "sentinel")
-            activity.fixtureView.invalidate()
-        }
-        activity.redrawn.awaitMilestone("another frame draws")
-        instrumentation.waitForIdleSync()
-        instrumentation.runOnMainSync {
-            assertEquals(1, activity.signals.size)
-            assertEquals(1, activity.clockReads)
-            assertEquals(1, activity.nanoReads)
-            activity.assertRetired()
+            activity.cancelInDraw = cancelInDraw
         }
     }
 
@@ -185,6 +196,8 @@ class GatedDrawActivity : Activity() {
     val delivered = CountDownLatch(1)
     var cancelInDraw = false
     var cancellationReached = false
+    var cancellationObservedEnqueue = false
+    var pendingAtCancellation = 0
     private var cancellationRegistration: Pair<ViewTreeObserver, ViewTreeObserver.OnDrawListener>? = null
     var allowDraw = false
     var decorAbsentBeforeSubscription = false
@@ -382,9 +395,8 @@ class GatedDrawActivity : Activity() {
                 if (!fired) {
                     fired = true
                     events.add("cancel-pending:${queued.size}")
-                    val diagnostic = "API=${Build.VERSION.SDK_INT}, trace=$events"
-                    assertTrue("observer queued during this draw; $diagnostic", events.contains("draw-enqueue"))
-                    assertEquals("delivery pending on first cancellation draw; $diagnostic", 1, queued.size)
+                    cancellationObservedEnqueue = events.contains("draw-enqueue")
+                    pendingAtCancellation = queued.size
                     subscription.cancel()
                     cancellationReached = true
                 }
