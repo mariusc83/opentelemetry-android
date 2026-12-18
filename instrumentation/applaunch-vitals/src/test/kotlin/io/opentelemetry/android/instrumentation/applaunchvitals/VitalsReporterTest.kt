@@ -14,9 +14,9 @@ import io.opentelemetry.api.logs.LogRecordBuilder
 import io.opentelemetry.api.logs.Logger
 import io.opentelemetry.api.logs.Severity
 import org.assertj.core.api.Assertions.assertThatCode
-import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
+import org.junit.jupiter.params.provider.ValueSource
 import java.util.concurrent.TimeUnit
 import java.util.logging.Handler
 import java.util.logging.Level
@@ -50,8 +50,9 @@ internal class VitalsReporterTest {
         confirmVerified(logger, record)
     }
 
-    @Test
-    fun `warns once when emission fails without retrying`() {
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun `attempts one warning when emission fails without retrying`(handlerThrows: Boolean) {
         val record = recordBuilder()
         val logger = mockk<Logger>()
         every { logger.logRecordBuilder() } returns record
@@ -59,6 +60,9 @@ internal class VitalsReporterTest {
 
         val diagnostics = JulLogger.getLogger(VitalsReporter::class.java.name)
         val handler = mockk<Handler>(relaxUnitFun = true)
+        if (handlerThrows) {
+            every { handler.publish(any()) } throws IllegalStateException("handler failure")
+        }
         diagnostics.addHandler(handler)
         try {
             val reporter = VitalsReporter(logger)

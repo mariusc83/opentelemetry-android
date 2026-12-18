@@ -37,7 +37,11 @@ internal class VitalsReporter(
                 .setAttribute(START_TYPE_KEY, startType)
                 .emit()
         } catch (exception: RuntimeException) {
-            diagnostics.warning("TTID reporting failed: ${exception.javaClass.name}")
+            try {
+                diagnostics.warning("TTID reporting failed: ${exception.javaClass.name}")
+            } catch (_: RuntimeException) {
+                // A host-installed logging handler can throw while publishing the warning.
+            }
         }
     }
 
