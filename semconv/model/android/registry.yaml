@@ -167,6 +167,20 @@ groups:
         brief: >
           A string representation of the span exporter configured during SDK initialization.
         examples: ["OtlpHttpSpanExporter"]
+      - id: app.launch.vital.name
+        type:
+          members:
+            - id: ttid
+              value: "ttid"
+              stability: development
+              brief: Time to initial display.
+        stability: development
+        brief: The app-launch vital being measured.
+      - id: app.launch.vital.duration_ns
+        type: int
+        stability: development
+        brief: Whole nanoseconds elapsed on the monotonic launch clock.
+        examples: [350000000]
       - id: start.type
         type:
           members:

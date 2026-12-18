@@ -31,8 +31,21 @@ before building RUM. Suppression skips install and uninstall; discovery still oc
 
 ## Telemetry
 
-None yet. The instrumentation does not register launch callbacks or emit
-spans, logs or metrics. Existing startup and activity instrumentation is unchanged.
+The internal, unwired reporter submits one INFO `device.app.mobile.vital` log per
+completed measurement through the host Logs API, with `app.launch.vital.name=ttid`,
+`app.launch.vital.duration_ns` as a Long, and `start.type=cold|warm`. The timestamp
+is the epoch sample at queued delivery after draw dispatch; duration uses the
+monotonic sample at that delivery. This is a draw-delivery proxy, not presentation
+time. WARM includes the fallback when the first launch has no usable cold process
+timestamp (missing, in the future, or over ten seconds before Activity creation).
+
+The reporter preserves ambient span context and also works without a span or
+session. Synchronous host RuntimeExceptions produce a diagnostic warning without
+measurement values or exception messages; there is no retry or acknowledgement.
+Host filtering, disabled Logs, export failure or process death can yield no exported
+record. Check host Logs configuration and processor/exporter diagnostics; recovery
+applies to future observations. Lifecycle reporting is not wired until TTID-6.
+Existing startup and activity instrumentation is unchanged.
 
 ## Early process capture
 
@@ -65,5 +78,4 @@ Attribution is limited by the lifecycle facts: a drawing router can win, an unre
 Activity can inherit an abandoned pending launch, and a stopped live Activity can
 prevent a warm launch. Rotation suppression matches only the next eligible creation's
 component; abandoned and interleaved replacements can be misidentified. Real lifecycle
-wiring, replacement ordering and export validation remain for TTID-6; event encoding
-remains for TTID-5.
+wiring, replacement ordering and export validation remain for TTID-6.
