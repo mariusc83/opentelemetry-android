@@ -5,8 +5,6 @@
 
 package io.opentelemetry.android.instrumentation.applaunchvitals
 
-import android.util.Log
-import io.opentelemetry.android.common.RumConstants.OTEL_RUM_LOG_TAG
 import io.opentelemetry.android.semconv.AppAttributes.APP_LAUNCH_VITAL_DURATION_NS_KEY
 import io.opentelemetry.android.semconv.AppAttributes.APP_LAUNCH_VITAL_NAME_KEY
 import io.opentelemetry.android.semconv.AppAttributes.AppLaunchVitalNameValues
@@ -17,6 +15,7 @@ import io.opentelemetry.api.OpenTelemetry
 import io.opentelemetry.api.logs.Logger
 import io.opentelemetry.api.logs.Severity
 import java.util.concurrent.TimeUnit
+import java.util.logging.Logger as JulLogger
 
 internal class VitalsReporter(
     private val logger: Logger,
@@ -38,11 +37,13 @@ internal class VitalsReporter(
                 .setAttribute(START_TYPE_KEY, startType)
                 .emit()
         } catch (exception: RuntimeException) {
-            Log.w(OTEL_RUM_LOG_TAG, "TTID reporting failed: ${exception.javaClass.name}")
+            diagnostics.warning("TTID reporting failed: ${exception.javaClass.name}")
         }
     }
 
     companion object {
+        private val diagnostics = JulLogger.getLogger(VitalsReporter::class.java.name)
+
         fun create(openTelemetry: OpenTelemetry): VitalsReporter =
             VitalsReporter(openTelemetry.logsBridge.get("io.opentelemetry.android.instrumentation.applaunchvitals"))
     }

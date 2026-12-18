@@ -40,8 +40,8 @@ time. WARM includes the fallback when the first launch has no usable cold proces
 timestamp (missing, in the future, or over ten seconds before Activity creation).
 
 The reporter takes a scoped host Logs logger, preserves ambient span context and also works without a span or
-session. Synchronous host RuntimeExceptions produce a diagnostic warning without
-measurement values or exception messages; there is no retry or acknowledgement.
+session. Synchronous host RuntimeExceptions produce a `java.util.logging` warning
+without measurement values or exception messages; there is no retry or acknowledgement.
 Host filtering, disabled Logs, export failure or process death can yield no exported
 record. Check host Logs configuration and processor/exporter diagnostics; recovery
 applies to future observations. Lifecycle reporting is not wired until TTID-6.

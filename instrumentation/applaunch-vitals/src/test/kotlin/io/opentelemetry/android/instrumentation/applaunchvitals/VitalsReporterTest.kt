@@ -5,13 +5,10 @@
 
 package io.opentelemetry.android.instrumentation.applaunchvitals
 
-import android.util.Log
 import io.mockk.confirmVerified
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.mockkStatic
 import io.mockk.verify
-import io.opentelemetry.android.common.RumConstants.OTEL_RUM_LOG_TAG
 import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.api.logs.LogRecordBuilder
 import io.opentelemetry.api.logs.Logger
@@ -21,6 +18,9 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
 import java.util.concurrent.TimeUnit
+import java.util.logging.Handler
+import java.util.logging.Level
+import java.util.logging.Logger as JulLogger
 
 internal class VitalsReporterTest {
     @ParameterizedTest
@@ -57,9 +57,10 @@ internal class VitalsReporterTest {
         every { logger.logRecordBuilder() } returns record
         every { record.emit() } throws IllegalStateException("private detail")
 
-        mockkStatic(Log::class) {
-            every { Log.w(any(), any<String>()) } returns 0
-
+        val diagnostics = JulLogger.getLogger(VitalsReporter::class.java.name)
+        val handler = mockk<Handler>(relaxUnitFun = true)
+        diagnostics.addHandler(handler)
+        try {
             val reporter = VitalsReporter(logger)
             assertThatCode {
                 reporter.reportTtid(TtidMeasurement(350_000_000L, 123L, LaunchStartType.COLD))
@@ -67,8 +68,17 @@ internal class VitalsReporterTest {
 
             verify(exactly = 1) { record.emit() }
             verify(exactly = 1) {
-                Log.w(OTEL_RUM_LOG_TAG, "TTID reporting failed: java.lang.IllegalStateException")
+                handler.publish(
+                    match {
+                        it.level == Level.WARNING &&
+                            it.message == "TTID reporting failed: java.lang.IllegalStateException" &&
+                            it.thrown == null
+                    },
+                )
             }
+            confirmVerified(handler)
+        } finally {
+            diagnostics.removeHandler(handler)
         }
     }
 
