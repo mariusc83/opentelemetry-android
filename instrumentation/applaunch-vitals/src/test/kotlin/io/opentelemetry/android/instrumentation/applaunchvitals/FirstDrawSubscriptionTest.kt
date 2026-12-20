@@ -323,6 +323,19 @@ class FirstDrawSubscriptionTest {
         }
         instrumentation.install(application, rum)
         verify(exactly = 1) { application.unregisterActivityLifecycleCallbacks(any()) }
+        every { application.registerActivityLifecycleCallbacks(any()) } answers {}
+        val other = mockk<OpenTelemetryRum>(relaxed = true)
+        instrumentation.install(application, rum)
+        instrumentation.install(application, other)
+        instrumentation.uninstall(application, other)
+        verify(exactly = 2) { application.registerActivityLifecycleCallbacks(any()) }
+        verify(exactly = 1) { application.unregisterActivityLifecycleCallbacks(any()) }
+        instrumentation.uninstall(application, rum)
+        verify(exactly = 2) { application.unregisterActivityLifecycleCallbacks(any()) }
+        instrumentation.install(application, other)
+        verify(exactly = 3) { application.registerActivityLifecycleCallbacks(any()) }
+        instrumentation.uninstall(application, other)
+        verify(exactly = 3) { application.unregisterActivityLifecycleCallbacks(any()) }
         val context = mockk<Context>()
         every { context.applicationContext } returns context
         instrumentation.install(context, rum)

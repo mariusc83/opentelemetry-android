@@ -33,20 +33,24 @@ internal class AppLaunchVitalsInstrumentation : AndroidInstrumentation {
             return
         }
         val installation = Installation(application, openTelemetryRum)
-        owner.set(installation)
-        application.registerActivityLifecycleCallbacks(installation.callbacks)
+        if (owner.compareAndSet(null, installation)) {
+            application.registerActivityLifecycleCallbacks(installation.callbacks)
+        } else {
+            Log.w(TAG, "App-launch vitals already installed; skipping duplicate installation")
+        }
     }
 
     override fun uninstall(
         context: Context,
         openTelemetryRum: OpenTelemetryRum,
     ) {
-        owner.getAndSet(null)?.close()
+        val installation = owner.get() ?: return
+        if (installation.rum === openTelemetryRum && owner.compareAndSet(installation, null)) installation.close()
     }
 
     private class Installation(
         private val application: Application,
-        rum: OpenTelemetryRum,
+        val rum: OpenTelemetryRum,
     ) {
         private val closed = AtomicBoolean()
         private val handler = Handler(Looper.getMainLooper())
