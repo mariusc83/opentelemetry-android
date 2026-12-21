@@ -5,6 +5,7 @@
 
 package io.opentelemetry.android.instrumentation.applaunchvitals
 
+import android.app.Application
 import android.content.Context
 import io.mockk.every
 import io.mockk.mockkConstructor
@@ -20,6 +21,7 @@ import org.junit.runner.RunWith
 import org.robolectric.ParameterizedRobolectricTestRunner
 import org.robolectric.ParameterizedRobolectricTestRunner.Parameters
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.util.ReflectionHelpers
 
 @RunWith(ParameterizedRobolectricTestRunner::class)
 class AppLaunchVitalsInstrumentationTest(
@@ -42,6 +44,7 @@ class AppLaunchVitalsInstrumentationTest(
                 activeRum = rum
 
                 assertInstallCalls(context, rum, expectedCalls)
+                assertThat(launchCallbacks(context)).hasSize(expectedCalls)
                 verify(exactly = 0) { anyConstructed<AppLaunchVitalsInstrumentation>().uninstall(any(), any()) }
 
                 rum.shutdown()
@@ -49,6 +52,7 @@ class AppLaunchVitalsInstrumentationTest(
 
                 assertInstallCalls(context, rum, expectedCalls)
                 assertUninstallCalls(context, rum, expectedCalls)
+                assertThat(launchCallbacks(context)).isEmpty()
             } finally {
                 try {
                     activeRum?.shutdown()
@@ -59,6 +63,11 @@ class AppLaunchVitalsInstrumentationTest(
             }
         }
     }
+
+    private fun launchCallbacks(application: Application): List<LaunchActivityCallbacks> =
+        ReflectionHelpers
+            .getField<ArrayList<Application.ActivityLifecycleCallbacks>>(application, "mActivityLifecycleCallbacks")
+            .filterIsInstance<LaunchActivityCallbacks>()
 
     private fun observeProviderLifecycle() {
         mockkConstructor(AppLaunchVitalsInstrumentation::class)
